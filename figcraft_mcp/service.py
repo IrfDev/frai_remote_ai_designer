@@ -724,6 +724,12 @@ class Service:
                     raise DesignError(f"La revisión no parte de la historia de {base_branch}")
                 if target.tree_entry(path, parent) != target.tree_entry(path, tip):
                     raise DesignError(f"El diseño cambió en {base_branch} después de la revisión; abre otra solicitud desde {base_branch} y reaplica")
+                clashes = [name for name in views
+                           if blob_entry(checkout, parent, name) != blob_entry(checkout, tip, name)
+                           and blob_entry(checkout, review, name) != blob_entry(checkout, tip, name)]
+                if clashes:
+                    raise DesignError(f"{', '.join(clashes)} cambió en {base_branch} después de la revisión; "
+                                      "abre otra solicitud desde esa revisión y vuelve a publicar")
                 mode = "merge"
             result = {"repo": target.id, "ruta": path, "vistas": [name for name in views if name not in deleted],
                       "vistas_borradas": deleted, "rama": branch, "revision": review,

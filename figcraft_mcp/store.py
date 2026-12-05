@@ -189,7 +189,7 @@ class Repository:
         return results
 
 
-META_FILES = {"design-system.json", "tokens.json", "design-system.md", "README.md"}
+META_FILES = {"design-system.json", "tokens.json", "design-system.md", "README.md", "figcraft.connect.json"}
 
 
 class Store:

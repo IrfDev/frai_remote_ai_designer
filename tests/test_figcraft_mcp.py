@@ -198,6 +198,29 @@ class DesignTests(unittest.TestCase):
         with self.assertRaisesRegex(DesignError, "cambió"):
             s.design_accept("late", apply=True, push=True)
 
+    def test_real_accept_rejects_meta_changed_on_main(self):
+        bare = self.root / "remote.git"
+        git(self.repo, "clone", "-q", "--bare", str(self.repo), str(bare))
+        git(self.repo, "config", f"url.{bare.as_uri()}.insteadOf", "https://github.com/Example/demo.git")
+        config = json.loads(self.config.read_text())
+        config["repositories"]["demo"].update(publish=True, accept=True)
+        self.config.write_text(json.dumps(config))
+        s = self.service
+        s.design_request("demo", self.path, "Diseño con README", "meta")
+        s.design_edit("meta", [{"command": "node.create", "params": {"type": "frame", "name": "Vista", "width": 200, "height": 100}}])
+        (self.repo / "demo/diseno/README.md").write_text("README del diseño")
+        sent = s.design_publish("meta", apply=True, push=True)
+        self.assertIn("demo/diseno/README.md", sent["vistas"])
+        other = self.root / "other"
+        git(self.root, "clone", "-q", str(bare), str(other))
+        git(other, "config", "user.email", "tests@example.test")
+        git(other, "config", "user.name", "Frai test")
+        (other / "demo/diseno/README.md").write_text("Otro cambio en main")
+        git(other, "commit", "-qam", "README en main")
+        git(other, "push", "-q", "origin", "main")
+        with self.assertRaisesRegex(DesignError, "README.md cambió en main"):
+            s.design_accept("meta", apply=True, push=True)
+
     def test_system_sections_pick_visual_rules(self):
         from figcraft_mcp.service import system_sections
         readme = "# D\n\n## Pantallas\nuno\n\n## Reglas visuales\n- Azul acción\n\n## Regenerar\nx\n"
