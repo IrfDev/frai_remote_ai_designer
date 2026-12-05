@@ -4,6 +4,8 @@ Servidor MCP de FigCraft para pedir, revisar, editar, sincronizar y entregar dis
 
 Studio conserva su estructura `studio/diseno/`, con el editable `frai-studio.figcraft`, las vistas en `png/` y su `README.md`. Los demás servicios se habilitan registrando su carpeta real y autorizando un checkout local. El MCP trabaja con FigCraft nativo sin ventana. El editor de escritorio puede abrir el archivo de trabajo que devuelve la solicitud.
 
+El [MCP HTTPS de Frai](https://ancla.irf.rocks/figcraft/mcp) atiende ChatGPT y Open WebUI. Selecciona **Frai FigCraft** en el cliente y autoriza con la misma llave de acceso que usas en ANCLA. Para una primera prueba, pide el índice de `studio-web` o una vista de `studio/diseno/frai-studio.figcraft`.
+
 ## Usar desde Codex
 
 | Necesidad | Herramienta |
@@ -69,6 +71,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 Las pruebas de integración con FigCraft crean archivos de verdad, abren contexto, renderizan PNG, verifican conflictos y publican una rama a un remoto de prueba. Se omiten automáticamente en entornos que carecen del binario. El catálogo y el protocolo MCP tienen pruebas sin esa dependencia.
+
+Instala [las dependencias HTTP](requirements-http.txt) para incluir las pruebas de metadata, OAuth y nginx de la Pi. CI usa ese entorno y un catálogo sintético.
 
 ## Publicación HTTPS en la Raspberry Pi
 

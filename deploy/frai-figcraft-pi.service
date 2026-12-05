@@ -1,0 +1,15 @@
+[Unit]
+Description=Frai FigCraft upstream for Raspberry Pi nginx
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/ChatGPT/Frai/frai_remote_ai_designer
+EnvironmentFile=%h/.config/frai-figcraft/pi-http.env
+ExecStart=%h/.local/share/frai-figcraft-http/venv/bin/python -m figcraft_mcp.http --issuer ${FRAI_FIGCRAFT_ISSUER} --bind ${FRAI_FIGCRAFT_BIND} --port ${FRAI_FIGCRAFT_PORT} --trusted-peer ${FRAI_FIGCRAFT_PROXY_IP} --oauth-state %h/.local/state/frai-figcraft/pi-oauth --callback ${FRAI_FIGCRAFT_WEBUI_CALLBACK}
+UMask=0077
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
