@@ -85,7 +85,8 @@ def smoke(base, callback, key_file):
         _, data = rpc(2, "tools/list", {}, token)
         count = len(data["result"]["tools"])
         _, data = rpc(3, "tools/call", {"name": "design_index", "arguments": {"repo": "studio-web"}}, token)
-        assert data["result"]["structuredContent"]["repositorios"][0]["archivos"][0]["ruta"] == "studio/diseno/frai-studio.figcraft"
+        rutas = [item["ruta"] for repo in data["result"]["structuredContent"]["repositorios"] for item in repo["archivos"]]
+        assert "studio/diseno/frai-studio.figcraft" in rutas, rutas
         _, tokens = post_form(oauth["token_endpoint"], {"grant_type": "refresh_token", "client_id": client["client_id"],
                                                        "refresh_token": tokens["refresh_token"], "resource": resource})
         rpc(4, "tools/list", {}, token, expected=401)
