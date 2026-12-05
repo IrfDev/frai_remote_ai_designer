@@ -23,7 +23,7 @@ def smoke(base, callback, key_file):
 
     def http(path, data=None, content=None, bearer=None, *, expected=200):
         url = path if path.startswith(origin + "/") else base + path
-        headers = {"Accept": "application/json, text/event-stream"}
+        headers = {"Accept": "application/json, text/event-stream", "User-Agent": "Frai-FigCraft-Smoke/1.1"}
         if content:
             headers["Content-Type"] = content
         if bearer:
