@@ -18,7 +18,7 @@ GENERIC = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"
 NAMED = {"white": "#ffffff", "black": "#000000", "transparent": "#00000000", "red": "#ff0000", "green": "#008000",
          "blue": "#0000ff", "gray": "#808080", "grey": "#808080", "orange": "#ffa500", "yellow": "#ffff00",
          "purple": "#800080", "silver": "#c0c0c0", "currentcolor": None}
-HEX = re.compile(r"#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+HEX = re.compile(r"#([0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-fA-F])")
 FUNC = re.compile(r"(rgba?|hsla?)\(([^()]*)\)", re.I)
 ALIAS = re.compile(r"var\(\s*--([\w-]+)\s*(?:,[^()]*)?\)")
 NUMBER = re.compile(r"(-?\d*\.?\d+)(px|rem)?")
@@ -322,18 +322,43 @@ class Tokens:
         """Variables auxiliares <var>/family con la familia que fry dibuja para cada variable de fuente."""
         return {key[6:-1]: info["fry_dibuja"] for key, info in self.stacks().items() if key.startswith("var(--")}
 
+    @staticmethod
+    def expand_font(items):
+        """Expande el atajo `font: [estilo] [peso] tamaño[/interlínea] familia` en sus propiedades largas."""
+        props = dict(items)
+        shorthand = props.get("font", "").strip()
+        if not shorthand or shorthand.lower() in KEYWORDS:
+            return props
+        parts = split_top(shorthand, " ")
+        for index, part in enumerate(parts):
+            size, _, line = part.partition("/")
+            if re.fullmatch(r"-?\d*\.?\d+(px|rem|em|%)|var\(--[\w-]+\)|(xx?-)?(small|large)|medium", size.strip()):
+                before, family = parts[:index], " ".join(parts[index + 1:])
+                if not family and line == "" and index + 1 == len(parts):
+                    break
+                props.setdefault("font-size", size)
+                if line:
+                    props.setdefault("line-height", line)
+                if family:
+                    props.setdefault("font-family", family)
+                for word in before:
+                    if word in WEIGHTS or re.fullmatch(r"[1-9]00", word):
+                        props.setdefault("font-weight", word)
+                break
+        return props
+
     def text_styles(self):
         base = None
         for media, selector, items, _ in self.rules:
             if not media and mode_of(selector, media) in {"default", "light"} or selector.strip() == "body":
-                for prop, value in items:
+                for prop, value in self.expand_font(items).items():
                     if prop == "font-family":
                         base = value
         styles, seen = [], {}
         for media, selector, items, path in self.rules:
             if media and mode_of(":root", media) is None:
                 continue
-            props = dict(items)
+            props = self.expand_font(items)
             if "font-size" not in props:
                 continue
             size = self.length(props["font-size"])

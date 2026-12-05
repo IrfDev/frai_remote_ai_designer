@@ -69,3 +69,15 @@ class TokensTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShorthandAndHexTests(unittest.TestCase):
+    def test_six_digit_hex_is_not_cut_and_font_shorthand_counts(self):
+        from figcraft_mcp import tokens as T
+        self.assertEqual(T.HEX.findall("a:#1c1c1c b:#abc c:#11223344 d:#12345"), ["1c1c1c", "abc", "11223344"])
+        styles = T.Tokens("demo")
+        styles.add([("demo.css", b":root{--sans: Arial, sans-serif} .title{font: 700 20px/1.5 var(--sans)}")])
+        found = [entry for entry in styles.text_styles() if entry["name"] == ".title"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found[0]["value"]["fontSize"], found[0]["value"]["fontWeight"], found[0]["value"]["lineHeight"]),
+                         (20, 700, 30))
