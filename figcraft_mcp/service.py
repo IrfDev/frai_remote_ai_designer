@@ -370,6 +370,9 @@ class Service:
         for name in filter(None, git(directory, "diff", "--name-only", "-z").decode().split("\0")):
             if same_as_remote(name):
                 git(directory, "checkout", "--", name)
+        for name in filter(None, git(directory, "ls-files", "--deleted", "-z").decode().split("\0")):
+            if blob_entry(directory, remote, name) is None:
+                git(directory, "checkout", "--", name)  # también borrado en origin: el merge lo quita
         try:
             git(directory, "merge", "--ff-only", "-q", remote)
         except DesignError as error:
@@ -540,6 +543,12 @@ class Service:
                     found.append((relative, read_file(item)))
         return found
 
+    def removed_views(self, target, path, parent):
+        """PNG de la carpeta png/ del diseño que se borraron en el checkout y siguen en origin."""
+        folder = (PurePosixPath(path).parent / "png").as_posix() + "/"
+        names = git(target.directory, "ls-files", "--deleted", "-z", "--", folder).decode().split("\0")
+        return sorted(name for name in names if name.endswith(".png") and blob_entry(target.directory, parent, name))
+
     def meta_files(self, target, path):
         """design-system.json, tokens.json, design-system.md y README.md de la carpeta del diseño."""
         found = []
@@ -583,17 +592,20 @@ class Service:
                 view_oid = git(checkout, "hash-object", "--stdin", input_data=blob).decode().strip()
                 if blob_entry(checkout, parent, relative) != ("100644", view_oid):
                     views.append((relative, blob, view_oid))
-            if base == (mode, oid) and not views:
+            removed = self.removed_views(target, path, parent)
+            if base == (mode, oid) and not views and not removed:
                 raise DesignError("El diseño y sus vistas coinciden con origin; no hay cambios que publicar")
-            if views:
+            if views or removed:
                 combined = checksum + "".join(f"\n{relative}:{view_oid}" for relative, _, view_oid in views)
+                combined += "".join(f"\n-{relative}" for relative in removed)
                 suffix = digest(combined.encode())[:12]
             else:
                 suffix = checksum[:12]
             branch = f"figcraft/{request_id}-{suffix}"
             full_ref = f"refs/heads/{branch}"
             result = {"repo": target.id, "ruta": path, "rama": branch, "base": parent, "sha256": checksum,
-                      "vistas": [relative for relative, _, _ in views], "commit": None, "enviado": False}
+                      "vistas": [relative for relative, _, _ in views], "vistas_borradas": removed,
+                      "commit": None, "enviado": False}
             if not apply:
                 return result
             with tempfile.TemporaryDirectory(prefix=".review-", dir=directory) as temp:
@@ -607,6 +619,8 @@ class Service:
                 for relative, blob, view_oid in views:
                     git(checkout, "hash-object", "-w", "--stdin", input_data=blob)
                     git(checkout, "update-index", "--add", "--cacheinfo", "100644", view_oid, relative, index=index)
+                for relative in removed:
+                    git(checkout, "update-index", "--force-remove", "--", relative, index=index)
                 tree = git(checkout, "write-tree", index=index).decode().strip()
             existing = git(checkout, "for-each-ref", "--format=%(objectname)", full_ref).decode().strip()
             if existing:
@@ -618,6 +632,8 @@ class Service:
                 message = f"FigCraft: {path}\n\nSolicitud {request_id}\n".encode()
                 if views:
                     message += ("Vistas: " + ", ".join(Path(relative).name for relative, _, _ in views) + "\n").encode()
+                if removed:
+                    message += ("Vistas borradas: " + ", ".join(Path(relative).name for relative in removed) + "\n").encode()
                 commit = git(checkout, "commit-tree", tree, "-p", parent, input_data=message).decode().strip()
                 git(checkout, "update-ref", full_ref, commit, "0" * len(commit))
             if push:
@@ -691,8 +707,9 @@ class Service:
             if entry is None:
                 raise DesignError("La rama de revisión borra el diseño; acéptala a mano")
             view_entries = {name: blob_entry(checkout, review, name) for name in views}
-            if any(value is None for value in view_entries.values()):
-                raise DesignError("La rama de revisión borra vistas; acéptala a mano")
+            deleted = [name for name, value in view_entries.items() if value is None]
+            if any(Path(name).suffix != ".png" for name in deleted):
+                raise DesignError("La rama de revisión borra metadatos del diseño; acéptala a mano")
             if record is not None and record["ruta"] != path:
                 raise DesignError("La rama no corresponde al archivo de la solicitud")
             base_ref = f"refs/remotes/origin/{base_branch}"
@@ -708,7 +725,8 @@ class Service:
                 if target.tree_entry(path, parent) != target.tree_entry(path, tip):
                     raise DesignError(f"El diseño cambió en {base_branch} después de la revisión; abre otra solicitud desde {base_branch} y reaplica")
                 mode = "merge"
-            result = {"repo": target.id, "ruta": path, "vistas": views, "rama": branch, "revision": review,
+            result = {"repo": target.id, "ruta": path, "vistas": [name for name in views if name not in deleted],
+                      "vistas_borradas": deleted, "rama": branch, "revision": review,
                       "rama_principal": base_branch, "base": tip, "modo": mode,
                       "commit": None, "enviado": False, "rama_borrada": False}
             if not apply:
@@ -720,8 +738,11 @@ class Service:
                     index = Path(temp) / "git-index"
                     git(checkout, "read-tree", tip, index=index)
                     git(checkout, "update-index", "--add", "--cacheinfo", entry[0], entry[1], path, index=index)
-                    for name, (view_mode, view_oid) in view_entries.items():
-                        git(checkout, "update-index", "--add", "--cacheinfo", view_mode, view_oid, name, index=index)
+                    for name, value in view_entries.items():
+                        if value is None:
+                            git(checkout, "update-index", "--force-remove", "--", name, index=index)
+                        else:
+                            git(checkout, "update-index", "--add", "--cacheinfo", value[0], value[1], name, index=index)
                     tree = git(checkout, "write-tree", index=index).decode().strip()
                 label = request_id or branch
                 message = f"Acepta diseño FigCraft: {path}\n\nSolicitud {label}, rama {branch}\n".encode()

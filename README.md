@@ -26,6 +26,10 @@ El [MCP HTTPS de Frai](https://ancla.irf.rocks/figcraft/mcp) atiende ChatGPT y O
 | Vincular diseño y componentes de código | `design_code_connect` importa o exporta el `figcraft.connect.json` con el motor de FigCraft. El archivo se mantiene junto al editable por omisión. |
 | Retomar solicitudes | `design_requests` y `design_status` muestran el brief, archivo de trabajo y estado. |
 
+Desde una terminal de fry, `./frai-figcraft-tool <herramienta> '<JSON>'` (o `@archivo.json`) llama la misma herramienta con la misma validación que un cliente MCP; las imágenes de `design_preview` se guardan como PNG (`--png-dir`). Sirve para agentes que no tienen el MCP conectado.
+
+Los lotes de `design_edit` admiten también `codeConnect.*`, `annotation.*` y `edit.*` (por ejemplo `edit.duplicate`). Un paso con `"as": "x"` se referencia después con `{"$ref": "x"}`. Para borrar una vista obsoleta, bórrala del `png/` del checkout: la siguiente publicación la quita del repo y `design_accept` lo integra.
+
 Ejemplo de solicitud desde Codex:
 
 ```json

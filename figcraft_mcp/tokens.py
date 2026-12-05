@@ -171,12 +171,16 @@ def hexcolor(rgba):
 @functools.lru_cache(maxsize=1)
 def installed_families():
     try:
-        output = subprocess.run(["fc-list", ":", "family"], capture_output=True, text=True, timeout=30).stdout
+        output = subprocess.run(["fc-list", "--format", "%{file}\t%{family}\n"], capture_output=True, text=True,
+                                timeout=30).stdout
     except (OSError, subprocess.SubprocessError):
         return frozenset()
     families = set()
     for line in output.splitlines():
-        families.update(part.strip().replace("\\-", "-").lower() for part in line.split(","))
+        file, _, names = line.partition("\t")
+        if file.lower().endswith((".woff", ".woff2")):
+            continue  # fontconfig las lista, pero FigCraft no las carga: conviértelas a TTF/OTF
+        families.update(part.strip().replace("\\-", "-").lower() for part in names.split(","))
     return frozenset(families)
 
 
@@ -306,7 +310,7 @@ class Tokens:
                 found[f"var(--{name})"] = font_stack(value)
         for _, _, items, _ in self.rules:
             for prop, value in items:
-                if prop == "font-family" and not ALIAS.search(value):
+                if prop == "font-family" and not ALIAS.search(value) and value.strip().lower() not in KEYWORDS:
                     found.setdefault(value, font_stack(value))
         result = {}
         for key, stack in found.items():

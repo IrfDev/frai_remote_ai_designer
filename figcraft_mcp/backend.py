@@ -12,7 +12,7 @@ class DesignError(Exception):
 EDIT = re.compile(
     r"^(node|page|layer|text|shape|path|vector|layout|align|distribute|group|"
     r"frame|component|instance|style|variable|variables|prototype|proto|"
-    r"boolean|stroke|fill|effect|comment|design|grid|guide)\.[A-Za-z][\w.-]*$"
+    r"boolean|stroke|fill|effect|comment|design|grid|guide|codeConnect|annotation|edit)\.[A-Za-z][\w.-]*$"
 )
 
 
