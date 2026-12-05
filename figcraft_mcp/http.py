@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route, compile_path
 
 from .oauth import OwnerOAuth, SCOPE
-from .server import TOOLS, handle
+from .server import INSTRUCTIONS, TOOLS, handle
 from .service import Service
 from .store import Store
 
@@ -91,7 +91,7 @@ def application(config, state, oauth_state, issuer, key, callbacks=(), write=Tru
         return types.CallToolResult.model_validate(result["result"])
 
     server = Server("frai-figcraft", version="1.1.0",
-                    instructions="Usa design_index para resolver el repo y la carpeta FigCraft del servicio.",
+                    instructions=INSTRUCTIONS,
                     on_list_tools=list_tools, on_call_tool=call_tool)
     security = TransportSecuritySettings(
         allowed_hosts=[address.netloc, f"127.0.0.1:{bind_port}", f"localhost:{bind_port}"],

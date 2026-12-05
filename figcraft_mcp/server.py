@@ -67,6 +67,20 @@ TOOLS.append(tool(
     "Sin apply muestra el plan. Con apply=true y push=true lo envía a origin si el repo tiene accept habilitado y borra la rama de revisión. "
     "Rechaza si el diseño cambió en la rama principal o si la rama toca archivos fuera del diseño y su png/. No modifica el checkout local.",
     (), False, request_id=string(), repo=string(), branch=string(), apply=boolean, push=boolean, delete_branch=boolean))
+TOOLS.append(tool(
+    "design_system",
+    "Devuelve el sistema de diseño de un repo: secciones de reglas visuales del README de cada carpeta de diseño, archivos de tokens "
+    "(design-system.json, tokens.json, design-system.md) y variables, estilos y componentes nativos del .figcraft. Léelo antes de proponer o editar.",
+    ("repo",), True, repo=string(), path=string()))
+TOOLS.append(tool(
+    "design_import_svg",
+    "Convierte un mock SVG (por ejemplo el boceto que ya mostraste en el chat) en capas editables del borrador de una solicitud: "
+    "un frame con formas y texto. Sin URLs ni archivos externos (imágenes como data:). Luego refina con design_edit y revisa con design_preview.",
+    ("request_id", "svg"), False, request_id=string(), svg=string(), name=string(), x=integer(-100000, 100000), y=integer(-100000, 100000)))
+INSTRUCTIONS = ("Flujo de Frai FigCraft: 1) design_index para resolver repo y carpeta; 2) design_system para leer reglas, tokens y estilos del repo antes de proponer; "
+                            "3) boceta en SVG con esos tokens y conviértelo en capas editables con design_import_svg (luego refina con design_edit y revisa con design_preview); "
+                            "4) al aprobarse: design_export_preview, design_sync send, design_publish push y design_accept (plan sin apply, luego apply+push). "
+                            "Un diseño aprobado termina en el repo del servicio, no solo en el checkout.")
 REGISTRY = {entry["name"]: entry for entry in TOOLS}
 NATIVE_RESULTS = {"design_context", "design_preview"}
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
@@ -119,9 +133,7 @@ def handle(service, request):
             "protocolVersion": protocol if isinstance(protocol, str) and protocol in VERSIONS else "2025-11-25",
             "serverInfo": {"name": "frai-figcraft", "version": "1.0.0"},
             "capabilities": {"tools": {"listChanged": False}},
-            "instructions": "Usa design_index para resolver la carpeta FigCraft del servicio. "
-                            "Pide un diseño con design_request, edita o revísalo con FigCraft, "
-                            "y usa design_sync con apply=true para entregarlo o traer cambios.",
+            "instructions": INSTRUCTIONS,
         }}
     if method == "ping":
         return {"result": {}}

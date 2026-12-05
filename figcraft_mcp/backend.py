@@ -95,6 +95,26 @@ class FigCraft:
             raise DesignError("FigCraft no guardó el archivo nativo")
         return object_from_result(results[-2])
 
+    def import_svg(self, current, source, output, x=None, y=None):
+        params = {"path": str(source)}
+        if x is not None:
+            params["x"] = x
+        if y is not None:
+            params["y"] = y
+        calls = [("open_file", {"path": str(current)})] if current.is_file() else []
+        calls.extend([("batch", {"commands": [{"command": "file.import", "params": params}], "onError": "abort"}),
+                      ("save_file", {"path": str(output)})])
+        results = self.call(output.parent, calls)
+        if not output.is_file():
+            raise DesignError("FigCraft no guardó el archivo nativo")
+        return object_from_result(results[-2])
+
+    def tokens(self, document):
+        commands = [{"command": name, "params": {}} for name in ("variable.export", "style.list", "component.list")]
+        result = self.call(document.parent, [("open_file", {"path": str(document)}),
+                                             ("batch", {"commands": commands, "onError": "continue"})])[1]
+        return object_from_result(result)
+
     def mapping(self, current, copy, mappings, direction):
         if direction not in {"import", "export"}:
             raise DesignError("direction debe ser import o export")
