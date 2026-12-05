@@ -109,9 +109,12 @@ class Repository:
             raise DesignError(f"Transporte Git desconocido: {self.git_transport}")
         return git(self.directory, *args)
 
-    def file(self, value, *, mapping=False, preview=False):
+    def file(self, value, *, mapping=False, preview=False, meta=False):
         path = normal_path(value)
-        if mapping:
+        if meta:
+            if path.name not in META_FILES:
+                raise DesignError("Los metadatos del diseño son " + ", ".join(sorted(META_FILES)))
+        elif mapping:
             if path.name != "figcraft.connect.json":
                 raise DesignError("El archivo de vínculos debe llamarse figcraft.connect.json")
         elif preview:
@@ -184,6 +187,9 @@ class Repository:
                             "disponible": path.is_file(), "documentacion_y_mapeo": siblings,
                             "vistas_png": [item for item in tracked if item.startswith(png_root) and item.endswith(".png")]})
         return results
+
+
+META_FILES = {"design-system.json", "tokens.json", "design-system.md", "README.md"}
 
 
 class Store:

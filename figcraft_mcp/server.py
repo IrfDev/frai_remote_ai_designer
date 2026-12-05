@@ -65,18 +65,41 @@ TOOLS.append(tool(
     "design_accept",
     "Acepta un diseño: integra su rama de revisión figcraft/* en la rama de edición del repo (fast-forward, o merge que solo cambia el .figcraft y sus png/). "
     "Sin apply muestra el plan. Con apply=true y push=true lo envía a origin si el repo tiene accept habilitado y borra la rama de revisión. "
-    "Rechaza si el diseño cambió en la rama principal o si la rama toca archivos fuera del diseño y su png/. No modifica el checkout local.",
+    "Rechaza si el diseño cambió en la rama principal o si la rama toca archivos fuera del diseño, su png/ y sus metadatos. "
+    "Después del push avanza el checkout local por fast-forward cuando nada local se pierde, para que design_index lo vea.",
     (), False, request_id=string(), repo=string(), branch=string(), apply=boolean, push=boolean, delete_branch=boolean))
 TOOLS.append(tool(
     "design_system",
     "Devuelve el sistema de diseño de un repo: secciones de reglas visuales del README de cada carpeta de diseño, archivos de tokens "
     "(design-system.json, tokens.json, design-system.md) y variables, estilos y componentes nativos del .figcraft. Léelo antes de proponer o editar.",
     ("repo",), True, repo=string(), path=string()))
-INSTRUCTIONS = ("Flujo de Frai FigCraft: 1) design_index para resolver repo y carpeta; 2) design_system para leer reglas, tokens y estilos del repo; "
+strings = {"type": "array", "maxItems": 40, "items": {"type": "string"}}
+TOOLS.append(tool(
+    "design_tokens",
+    "Sistema de diseño del código para un diseño: variables CSS con su mismo nombre (--bg → bg, codeSyntax var(--bg)), modos "
+    "(:root, prefers-color-scheme: dark, body.<clase>, [data-theme]), estilos de texto de las reglas con font-size, la familia que fry "
+    "dibuja para cada pila, fuentes faltantes y clases candidatas a componente. sources = CSS o HTML con <style>; code = JS/HTML que usan las "
+    "clases. Se guardan en design-system.json junto al diseño. Con apply=true y request_id los importa al borrador sin duplicar.",
+    ("repo", "path"), False, repo=string(), path=string(), sources=strings, code=strings, collection=string(),
+    request_id=string(), apply=boolean))
+TOOLS.append(tool(
+    "design_audit",
+    "Audita la alineación de un diseño con su código: variables faltantes o con otro valor, pinturas sin ligar a variables del código "
+    "(y las corregibles), colores fuera del sistema, fuentes fuera de las pilas del código, componentes sin instancias y frames. "
+    "Con request_id y apply=true liga los colores literales que coinciden con una sola variable y fija el modo de cada frame.",
+    (), False, repo=string(), path=string(), request_id=string(), apply=boolean))
+TOOLS.append(tool(
+    "design_refresh",
+    "Trae origin y avanza por fast-forward los checkouts configurados, para que design_index muestre lo aceptado desde cualquier cliente.",
+    (), False, repo=string()))
+INSTRUCTIONS = ("Flujo de Frai FigCraft: 1) design_index para resolver repo y carpeta; 2) design_system para leer reglas, tokens y estilos del repo, y design_tokens (apply en la solicitud) para traer las variables CSS, "
+                "modos y estilos de texto del código: construye con {$var: nombre CSS} y esos estilos, y convierte las clases del código "
+                "(componentes_candidatos) en componentes nativos con el mismo nombre, usados como instancias en las pantallas; "
                 "3) los mocks se bocetan como SVG dentro de la conversación del cliente y se iteran ahí con la persona (no se importan); "
                 "4) cuando la persona aprueba, el diseño real se construye nativo en FigCraft con design_request y design_edit (frames, auto layout, texto, variables), "
                 "fiel a los mocks aprobados, revisando con design_preview; 5) al aprobarse lo construido: design_export_preview, design_sync send, "
-                "design_publish push y design_accept (plan sin apply, luego apply+push). Un diseño aprobado termina en el repo del servicio, no solo en el checkout.")
+                "design_publish push y design_accept (plan sin apply, luego apply+push). Antes de publicar, design_audit debe salir alineado. "
+                "Un diseño aprobado termina en el repo del servicio, no solo en el checkout.")
 REGISTRY = {entry["name"]: entry for entry in TOOLS}
 NATIVE_RESULTS = {"design_context", "design_preview"}
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
@@ -161,11 +184,15 @@ def main():
     state = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "frai-figcraft"
     parser.add_argument("--config", default=config)
     parser.add_argument("--state", default=state)
+    parser.add_argument("--refresh", action="store_true", help="trae origin, avanza los checkouts y termina")
     args = parser.parse_args()
     try:
         service = Service(Store(args.config, args.state))
     except (DesignError, OSError) as failure:
         parser.exit(2, f"{failure}\n")
+    if args.refresh:
+        print(json.dumps(service.design_refresh(), ensure_ascii=False, indent=2))
+        return
     for raw in sys.stdin.buffer:
         try:
             request = json.loads(raw)

@@ -101,6 +101,18 @@ class FigCraft:
                                              ("batch", {"commands": commands, "onError": "continue"})])[1]
         return object_from_result(result)
 
+    def native_json(self, document):
+        """El documento como JSON nativo de FigCraft (nodos, variables, estilos)."""
+        output = document.with_suffix(".json")
+        try:
+            process = subprocess.run([self.binary, "convert", str(document), str(output)], capture_output=True,
+                                     text=True, timeout=120, cwd=document.parent)
+        except subprocess.TimeoutExpired as error:
+            raise DesignError("FigCraft superó el tiempo de espera al convertir el diseño") from error
+        if process.returncode or not output.is_file():
+            raise DesignError("No pude convertir el diseño a JSON: " + process.stderr.strip()[-400:])
+        return json.loads(output.read_text(encoding="utf-8"))
+
     def mapping(self, current, copy, mappings, direction):
         if direction not in {"import", "export"}:
             raise DesignError("direction debe ser import o export")

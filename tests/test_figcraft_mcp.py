@@ -182,7 +182,10 @@ class DesignTests(unittest.TestCase):
         self.assertEqual(git(bare, "show", f"{main}:notes.md").decode(), "Cambio en main")
         self.assertEqual(git(bare, "rev-parse", f"{main}:{self.path}"), git(bare, "rev-parse", f"{sent['commit']}:{self.path}"))
         self.assertEqual(git(bare, "for-each-ref", "refs/heads/figcraft/").decode(), "")
-        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head_before)
+        # El checkout local avanza por fast-forward para que design_index vea el diseño aceptado.
+        self.assertNotEqual(git(self.repo, "rev-parse", "HEAD"), head_before)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").decode().strip(), main)
+        self.assertTrue(accepted["checkout"].startswith("al día"))
         self.assertEqual(s.design_status("accept")["aceptado"]["commit"], main)
         # Un diseño que cambió en main después de la revisión se rechaza.
         s.design_request("demo", self.path, "Segunda revisión", "late", ref="origin/main")

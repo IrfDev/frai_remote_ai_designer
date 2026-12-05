@@ -6,10 +6,14 @@ from pathlib import Path, PurePosixPath
 import tempfile
 
 from .backend import DesignError, FigCraft, object_from_result
-from .store import MAX_MAPPING, atomic, digest, git, normal_path, read_file
+from .store import MAX_MAPPING, META_FILES, atomic, digest, git, normal_path, read_file
+from . import tokens as code_tokens
+from .audit import audit as audit_design
 
 MAX_SYSTEM_TEXT = 512 * 1024
 TOKEN_FILES = ("design-system.json", "tokens.json", "design-system.md")
+CODE_SUFFIXES = {".css", ".html", ".htm", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte", ".mc", ".xml", ".py"}
+MAX_CODE = 4 * 1024 * 1024
 SYSTEM_HEADINGS = re.compile(r"sistema visual|reglas visuales|design system|tokens|tipograf|colores|componentes", re.I)
 
 
@@ -213,9 +217,10 @@ class Service:
         return self.read_native(request_id, "screenshot", params)
 
     def design_export_preview(self, request_id, name, ids=None, max_size=1200, apply=False, expected_sha256=None):
+        name = name if str(name).lower().endswith(".png") else f"{name}.png"
         filename = normal_path(name)
-        if len(filename.parts) != 1 or filename.suffix != ".png":
-            raise DesignError("Indica un nombre de archivo .png sin subcarpetas")
+        if len(filename.parts) != 1:
+            raise DesignError("Indica un nombre de archivo sin subcarpetas (la extensión .png es opcional)")
         with self.store.lock():
             record, directory = self.store.record(request_id)
             repo = self.store.repository(record["repo"], write=apply)
@@ -347,6 +352,174 @@ class Service:
             return {"repo": repo.id, "ruta": target.relative_to(repo.directory).as_posix(),
                     "direccion": direction, "aplicado": apply, "figcraft": result}
 
+    def fast_forward(self, target):
+        """Lleva el checkout a origin/<rama> si es la rama de edición y nada local se perdería."""
+        base = target.repo["rama"]
+        if not base or target.branch() != base:
+            return f"sin cambios: el checkout está en {target.branch()}, no en {base}"
+        remote = f"refs/remotes/origin/{base}"
+        directory = target.directory
+
+        def same_as_remote(name):
+            entry = blob_entry(directory, remote, name)
+            return entry is not None and git(directory, "hash-object", "--", name).decode().strip() == entry[1]
+
+        for name in filter(None, git(directory, "ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")):
+            if same_as_remote(name):
+                (directory / name).unlink()
+        for name in filter(None, git(directory, "diff", "--name-only", "-z").decode().split("\0")):
+            if same_as_remote(name):
+                git(directory, "checkout", "--", name)
+        try:
+            git(directory, "merge", "--ff-only", "-q", remote)
+        except DesignError as error:
+            return "no avanzó: " + str(error)[:300]
+        return "al día con " + target.revision()[:12]
+
+    def design_refresh(self, repo=""):
+        """Trae origin y avanza cada checkout configurado, para que el índice muestre lo aceptado en cualquier cliente."""
+        rows = []
+        for entry, config, roots in self.store.targets(repo):
+            if not config or not roots:
+                continue
+            try:
+                target = self.store.repository(entry["id"])
+                with self.store.lock():
+                    target.remote_git("fetch", "--no-tags", "--prune", "origin")
+                    state = self.fast_forward(target)
+                rows.append({"repo": target.id, "checkout": state, "disenos": len(target.inventory())})
+            except DesignError as error:
+                rows.append({"repo": entry["id"], "error": str(error)[:300]})
+        return {"repositorios": rows}
+
+    def code_file(self, target, relative):
+        path = normal_path(relative)
+        if path.suffix.lower() not in CODE_SUFFIXES:
+            raise DesignError(f"{relative}: usa archivos de código de interfaz ({', '.join(sorted(CODE_SUFFIXES))})")
+        cursor = target.directory
+        for part in path.parts:
+            cursor /= part
+            if cursor.is_symlink():
+                raise DesignError(f"{relative}: no se admiten enlaces simbólicos")
+        data = read_file(cursor, MAX_CODE)
+        if data is None:
+            raise DesignError(f"{relative} no existe en el checkout de {target.id}")
+        return data
+
+    def code_system(self, target, path, sources=None, code=None, collection=None):
+        design = target.file(path)
+        folder = PurePosixPath(design.relative_to(target.directory).as_posix()).parent
+        config_file = target.file((folder / "design-system.json").as_posix(), meta=True)
+        try:
+            config = code_tokens.load_config(read_file(config_file, MAX_SYSTEM_TEXT))
+        except code_tokens.TokenError as error:
+            raise DesignError(str(error)) from error
+        sources = list(sources or config.get("sources") or [])
+        code = list(code or config.get("code") or [])
+        name = collection or config.get("collection") or PurePosixPath(path).stem
+        tokens = code_tokens.Tokens(name).add([(item, self.code_file(target, item)) for item in sources])
+        code_files = [(item, self.code_file(target, item)) for item in code]
+        settings = {"version": 1, "collection": name, "sources": sources, "code": code}
+        return tokens, code_files, settings, config_file, config
+
+    def design_tokens(self, repo, path, sources=None, code=None, collection=None, request_id=None, apply=False):
+        """Variables CSS, modos, estilos de texto, fuentes y componentes del código para el diseño de path."""
+        target = self.store.repository(repo, write=apply)
+        tokens, code_files, settings, config_file, config = self.code_system(target, path, sources, code, collection)
+        if not settings["sources"]:
+            raise DesignError("Indica sources: los .css (o .html con <style>) que definen el sistema visual de la app")
+        result = {"repo": target.id, "ruta": path, "fuentes_codigo": settings["sources"], **tokens.summary(code_files),
+                  "aplicado": False}
+        if not apply:
+            return result
+        if not request_id:
+            raise DesignError("Con apply=true indica request_id: los tokens se importan al borrador de esa solicitud")
+        with self.store.lock():
+            record, directory = self.store.record(request_id)
+            if record["repo"] != target.id or PurePosixPath(record["ruta"]).parent != PurePosixPath(path).parent:
+                raise DesignError("La solicitud no corresponde a la carpeta de este diseño")
+            draft = directory / "design.figcraft"
+            initial = read_file(draft)
+            with tempfile.TemporaryDirectory(prefix=".tokens-", dir=directory) as temp:
+                folder = Path(temp)
+                existing = []
+                if draft.is_file():
+                    snapshot = folder / "current.figcraft"
+                    atomic(snapshot, read_file(draft))
+                    styles = next((step.get("result") for step in self.engine().tokens(snapshot)
+                                   if step.get("command") == "style.list" and step.get("ok")), None)
+                    existing = styles if isinstance(styles, list) else []
+                document = folder / "tokens-import.json"
+                atomic(document, json.dumps(tokens.import_document(), ensure_ascii=False).encode())
+                commands = [{"command": "variable.import", "params": {"variables": str(document)}}]
+                commands += code_tokens.style_commands(result["estilos_texto"], existing)
+                current = folder / ("current.figcraft" if draft.is_file() else "missing.figcraft")
+                outputs = []
+                for start in range(0, len(commands), 100):
+                    output = folder / f"step-{start}.figcraft"
+                    outputs.append(self.engine().edit(current, output, commands[start:start + 100]))
+                    current = output
+                if read_file(draft) != initial:
+                    raise DesignError("El borrador cambió durante la importación")
+                atomic(draft, read_file(current))
+            encoded = (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode()
+            if read_file(config_file, MAX_SYSTEM_TEXT) != encoded and target.writable:
+                config_file.parent.mkdir(parents=True, exist_ok=True)
+                atomic(config_file, encoded)
+            self.store.save(directory, record)
+            result.update({"aplicado": True, "importacion": outputs[0] if outputs else None,
+                           "design_system_json": config_file.relative_to(target.directory).as_posix(),
+                           "estado": self.describe(record, directory, target)["estado"]})
+        return result
+
+    def design_audit(self, repo=None, path=None, request_id=None, apply=False):
+        """Compara el diseño con el sistema del código: variables, valores, pinturas sin ligar, fuentes, componentes y frames."""
+        if request_id:
+            record, directory = self.store.record(request_id)
+            target, path = self.store.repository(record["repo"]), record["ruta"]
+            document = directory / "design.figcraft"
+        else:
+            if not repo or not path:
+                raise DesignError("Indica request_id, o repo y path de un diseño versionado")
+            target = self.store.repository(repo)
+            document = target.file(path)
+        if read_file(document) is None:
+            raise DesignError("No hay documento que auditar todavía")
+        tokens, _, settings, _, config = self.code_system(target, path)
+        allowed = set()
+        for info in tokens.stacks().values():
+            allowed.add(info["fry_dibuja"])
+        allowed.update(entry["value"]["fontFamily"] for entry in tokens.text_styles())
+        with tempfile.TemporaryDirectory(prefix=".audit-", dir=self.store.state) as temp:
+            snapshot = Path(temp) / "design.figcraft"
+            atomic(snapshot, read_file(document))
+            report = audit_design(self.engine().native_json(snapshot), tokens, sorted(allowed))
+        report.update({"repo": target.id, "ruta": path, "design_system_json": bool(config),
+                       "fuentes_codigo": settings["sources"]})
+        if not config:
+            report["aviso"] = "La carpeta no tiene design-system.json: corre design_tokens con sources y apply en una solicitud"
+        if not apply:
+            return report
+        if not request_id:
+            raise DesignError("Las correcciones se aplican sobre el borrador de una solicitud (request_id)")
+        fixes = report["correcciones"]
+        if fixes:
+            with self.store.lock():
+                record, directory = self.store.record(request_id)
+                draft = directory / "design.figcraft"
+                with tempfile.TemporaryDirectory(prefix=".fix-", dir=directory) as temp:
+                    current = Path(temp) / "current.figcraft"
+                    atomic(current, read_file(draft))
+                    for start in range(0, len(fixes), 100):
+                        output = Path(temp) / f"fix-{start}.figcraft"
+                        self.engine().edit(current, output, fixes[start:start + 100])
+                        current = output
+                    atomic(draft, read_file(current))
+                self.store.save(directory, record)
+        after = self.design_audit(request_id=request_id)
+        after["corregido"] = len(fixes)
+        return after
+
     def design_fetch(self, repo):
         target = self.store.repository(repo)
         with self.store.lock():
@@ -366,6 +539,16 @@ class Service:
                     target.file(relative, preview=True)
                     found.append((relative, read_file(item)))
         return found
+
+    def meta_files(self, target, path):
+        """design-system.json, tokens.json, design-system.md y README.md de la carpeta del diseño."""
+        found = []
+        for name in sorted(META_FILES):
+            relative = (PurePosixPath(path).parent / name).as_posix()
+            item = target.file(relative, meta=True)
+            if item.is_file() and not item.is_symlink():
+                found.append((relative, read_file(item, MAX_SYSTEM_TEXT)))
+        return [(relative, blob) for relative, blob in found if blob is not None]
 
     def design_publish(self, request_id, apply=False, push=False):
         if push and not apply:
@@ -396,7 +579,7 @@ class Service:
             mode = base[0] if base else "100644"
             oid = git(checkout, "hash-object", "--stdin", input_data=data).decode().strip()
             views = []
-            for relative, blob in self.preview_files(target, path):
+            for relative, blob in self.preview_files(target, path) + self.meta_files(target, path):
                 view_oid = git(checkout, "hash-object", "--stdin", input_data=blob).decode().strip()
                 if blob_entry(checkout, parent, relative) != ("100644", view_oid):
                     views.append((relative, blob, view_oid))
@@ -500,8 +683,10 @@ class Service:
             path = designs[0]
             views_dir = Path(path).parent / "png"
             views = [entry for entry in changed if entry != path]
-            if any(Path(entry).suffix != ".png" or Path(entry).parent != views_dir for entry in views):
-                raise DesignError("La rama de revisión cambia archivos fuera del diseño y su png/; revísala a mano")
+            allowed_meta = {(Path(path).parent / name).as_posix() for name in META_FILES}
+            if any((Path(entry).suffix != ".png" or Path(entry).parent != views_dir) and entry not in allowed_meta
+                   for entry in views):
+                raise DesignError("La rama de revisión cambia archivos fuera del diseño, su png/ y sus metadatos; revísala a mano")
             entry = target.tree_entry(path, review)
             if entry is None:
                 raise DesignError("La rama de revisión borra el diseño; acéptala a mano")
@@ -551,6 +736,7 @@ class Service:
                 if git(checkout, "for-each-ref", "--format=%(objectname)", local_ref).decode().strip():
                     git(checkout, "update-ref", "-d", local_ref)
                 target.remote_git("fetch", "--no-tags", "--prune", "origin")
+                result["checkout"] = self.fast_forward(target)
                 if record is not None:
                     record["aceptado"] = {"commit": commit, "rama": branch, "rama_principal": base_branch, "modo": mode}
                     self.store.save(directory, record)
