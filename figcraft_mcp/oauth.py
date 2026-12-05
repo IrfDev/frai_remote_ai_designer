@@ -22,6 +22,7 @@ SCOPE = "figcraft"
 SUBJECT = "frai-owner"
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 86400
+REPLAY_TTL = 120
 CHATGPT_CALLBACK = re.compile(r"/(?:connector_platform_oauth_redirect|connector/oauth/[\w-]+)")
 
 
@@ -101,13 +102,16 @@ class OwnerOAuth:
                        (digest(request), client.client_id, params.model_dump_json(), now() + 600))
         return f"{self.issuer}/oauth/login?request={request}"
 
-    def page(self, body, status=200):
+    def page(self, body, status=200, redirect_origin=None):
+        # Chrome applies form-action to the redirect that follows the POST, so the
+        # client callback origin must be allowed or the browser never returns to it.
+        targets = "'self'" + (f" {redirect_origin}" if redirect_origin else "")
         return HTMLResponse(
             '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" '
             'content="width=device-width, initial-scale=1"><title>Frai FigCraft</title>'
             '<h1>Conectar Frai FigCraft</h1>' + body + '</html>', status_code=status,
             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-                     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'self'",
+                     "Content-Security-Policy": f"default-src 'none'; frame-ancestors 'none'; form-action {targets}",
                      "X-Frame-Options": "DENY"},
         )
 
@@ -138,7 +142,9 @@ class OwnerOAuth:
                 if client is None:
                     return self.page("<p>El cliente ya no está registrado.</p>", 400)
                 name = OAuthClientInformationFull.model_validate_json(client["value"]).client_name or "Cliente MCP"
-                redirect_host = urlsplit(str(params.redirect_uri)).netloc
+                redirect = urlsplit(str(params.redirect_uri))
+                redirect_host = redirect.netloc
+                redirect_origin = f"{redirect.scheme}://{redirect.netloc}"
                 return self.page(
                     f"<p><strong>{escape(name)}</strong> pide acceso al espacio de diseño de Frai. "
                     f"La autorización volverá a <strong>{escape(redirect_host)}</strong>.</p>"
@@ -146,12 +152,16 @@ class OwnerOAuth:
                     f'<input type="hidden" name="request" value="{escape(request_id)}">'
                     '<label>Llave de acceso de Frai FigCraft '
                     '<input name="key" type="password" autocomplete="off" required></label>'
-                    '<button type="submit">Autorizar</button></form>'
+                    '<button type="submit">Autorizar</button></form>',
+                    redirect_origin=redirect_origin,
                 )
             if not compare_digest(key.encode(), self.login_key):
                 db.execute("UPDATE pending SET attempts=attempts+1 WHERE id=?", (digest(request_id),))
                 return self.page("<p>Llave incorrecta. Usa Atrás y vuelve a intentar.</p>", 401)
-            db.execute("DELETE FROM pending WHERE id=?", (digest(request_id),))
+            # A password manager may submit the form and the person may click too. Keep the
+            # request for a short replay window so the last response still redirects back.
+            db.execute("UPDATE pending SET expires=MIN(expires, ?) WHERE id=?",
+                       (now() + REPLAY_TTL, digest(request_id)))
             db.execute("DELETE FROM codes WHERE expires<=?", (now(),))
             code = secrets.token_urlsafe(32)
             grant = AuthorizationCode(

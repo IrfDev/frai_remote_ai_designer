@@ -97,7 +97,11 @@ class PiOAuthTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 302)
         login = response.headers["Location"]
-        self.assertIn('action="/figcraft/oauth/login"', self.client.get(login).text)
+        page = self.client.get(login)
+        self.assertIn('action="/figcraft/oauth/login"', page.text)
+        callback = urlsplit(CALLBACK)
+        self.assertIn(f"form-action 'self' {callback.scheme}://{callback.netloc}",
+                      page.headers["Content-Security-Policy"])
         response = self.client.post("/figcraft/oauth/login", data={
             "request": parse_qs(urlsplit(login).query)["request"][0], "key": self.key,
         })
