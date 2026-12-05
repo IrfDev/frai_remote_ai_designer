@@ -129,7 +129,7 @@ class Service:
         return {"comandos": object_from_result(result)}
 
     def design_edit(self, request_id, commands, expected_sha256=None):
-        with self.store.lock():
+        with self.store.lock(request_id):
             record, directory = self.store.record(request_id)
             repo = self.store.repository(record["repo"])
             draft = directory / "design.figcraft"
@@ -193,7 +193,7 @@ class Service:
                         "Si nativo está vacío, el sistema vive en las reglas del README."}
 
     def read_native(self, request_id, tool, params):
-        with self.store.lock():
+        with self.store.lock(request_id):
             _, directory = self.store.record(request_id)
             draft = directory / "design.figcraft"
             snapshot = read_file(draft)

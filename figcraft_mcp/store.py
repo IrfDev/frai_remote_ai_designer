@@ -255,8 +255,15 @@ class Store:
         return target
 
     @contextmanager
-    def lock(self):
-        with (self.state / ".lock").open("a") as signal:
+    def lock(self, request_id=None):
+        """Sin argumento: candado global (checkouts y Git). Con request_id: solo el borrador de esa solicitud,
+        para que varias solicitudes se editen en paralelo."""
+        if request_id is None:
+            path = self.state / ".lock"
+        else:
+            self.record(request_id)
+            path = self.state / request_id / ".lock"
+        with path.open("a") as signal:
             fcntl.flock(signal, fcntl.LOCK_EX)
             yield
 
