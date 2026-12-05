@@ -11,6 +11,15 @@ from .store import MAX_MAPPING, atomic, digest, git, normal_path, read_file
 REVIEW_BRANCH = re.compile(r"figcraft/[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}-[0-9a-f]{12}")
 
 
+def blob_entry(directory, revision, path):
+    result = git(directory, "--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
+    if not result:
+        return None
+    metadata, _ = result.rstrip(b"\0").split(b"\t", 1)
+    mode, kind, oid = metadata.decode().split()
+    return (mode, oid) if kind == "blob" else None
+
+
 def is_ancestor(directory, ancestor, descendant):
     try:
         git(directory, "merge-base", "--is-ancestor", ancestor, descendant)
@@ -284,6 +293,18 @@ class Service:
                     "ramas_remotas": git(target.directory, "for-each-ref", "--format=%(refname:short)",
                                          "refs/remotes/origin").decode().splitlines()}
 
+    def preview_files(self, target, path):
+        """Vistas PNG versionables junto al diseño (png/ al lado del .figcraft) en el checkout."""
+        folder = target.directory.joinpath(*Path(path).parent.parts, "png")
+        found = []
+        if folder.is_dir() and not folder.is_symlink():
+            for item in sorted(folder.iterdir()):
+                if item.suffix == ".png" and item.is_file() and not item.is_symlink():
+                    relative = item.relative_to(target.directory).as_posix()
+                    target.file(relative, preview=True)
+                    found.append((relative, read_file(item)))
+        return found
+
     def design_publish(self, request_id, apply=False, push=False):
         if push and not apply:
             raise DesignError("Para enviar una rama a origin, indica apply=true y push=true")
@@ -298,8 +319,6 @@ class Service:
             if data is None:
                 raise DesignError("La solicitud todavía no tiene un diseño para publicar")
             checksum = digest(data)
-            branch = f"figcraft/{request_id}-{checksum[:12]}"
-            full_ref = f"refs/heads/{branch}"
             base_branch = target.repo["rama"]
             if not base_branch:
                 raise DesignError("Registra la rama de edición del repo en el catálogo")
@@ -311,22 +330,38 @@ class Service:
             base = target.tree_entry(path, parent)
             if original != base:
                 raise DesignError(f"El diseño cambió en {base_ref}; abre una nueva solicitud sobre esa revisión y reaplica tus cambios")
+            checkout = target.directory
+            mode = base[0] if base else "100644"
+            oid = git(checkout, "hash-object", "--stdin", input_data=data).decode().strip()
+            views = []
+            for relative, blob in self.preview_files(target, path):
+                view_oid = git(checkout, "hash-object", "--stdin", input_data=blob).decode().strip()
+                if blob_entry(checkout, parent, relative) != ("100644", view_oid):
+                    views.append((relative, blob, view_oid))
+            if base == (mode, oid) and not views:
+                raise DesignError("El diseño y sus vistas coinciden con origin; no hay cambios que publicar")
+            if views:
+                combined = checksum + "".join(f"\n{relative}:{view_oid}" for relative, _, view_oid in views)
+                suffix = digest(combined.encode())[:12]
+            else:
+                suffix = checksum[:12]
+            branch = f"figcraft/{request_id}-{suffix}"
+            full_ref = f"refs/heads/{branch}"
             result = {"repo": target.id, "ruta": path, "rama": branch, "base": parent, "sha256": checksum,
-                      "commit": None, "enviado": False}
+                      "vistas": [relative for relative, _, _ in views], "commit": None, "enviado": False}
             if not apply:
                 return result
             with tempfile.TemporaryDirectory(prefix=".review-", dir=directory) as temp:
                 sandbox = Path(temp) / "design.figcraft"
                 atomic(sandbox, data)
                 self.engine().document(sandbox, "inspect_document", {"depth": 0})
-                checkout = target.directory
                 index = Path(temp) / "git-index"
-                mode = base[0] if base else "100644"
-                oid = git(checkout, "hash-object", "-w", "--stdin", input_data=data).decode().strip()
-                if base == (mode, oid):
-                    raise DesignError("El diseño coincide con origin; no hay cambios que publicar")
+                git(checkout, "hash-object", "-w", "--stdin", input_data=data)
                 git(checkout, "read-tree", parent, index=index)
                 git(checkout, "update-index", "--add", "--cacheinfo", mode, oid, path, index=index)
+                for relative, blob, view_oid in views:
+                    git(checkout, "hash-object", "-w", "--stdin", input_data=blob)
+                    git(checkout, "update-index", "--add", "--cacheinfo", "100644", view_oid, relative, index=index)
                 tree = git(checkout, "write-tree", index=index).decode().strip()
             existing = git(checkout, "for-each-ref", "--format=%(objectname)", full_ref).decode().strip()
             if existing:
@@ -336,10 +371,14 @@ class Service:
                 commit = existing
             else:
                 message = f"FigCraft: {path}\n\nSolicitud {request_id}\n".encode()
+                if views:
+                    message += ("Vistas: " + ", ".join(Path(relative).name for relative, _, _ in views) + "\n").encode()
                 commit = git(checkout, "commit-tree", tree, "-p", parent, input_data=message).decode().strip()
                 git(checkout, "update-ref", full_ref, commit, "0" * len(commit))
             if push:
                 target.remote_git("push", "origin", f"{full_ref}:{full_ref}")
+            record["publicado"] = {"rama": branch, "commit": commit, "enviado": push, "vistas": result["vistas"]}
+            self.store.save(directory, record)
             result["commit"] = commit
             result["enviado"] = push
             return result
@@ -356,8 +395,13 @@ class Service:
                 data = read_file(directory / "design.figcraft")
                 if data is None:
                     raise DesignError("La solicitud todavía no tiene un diseño publicado")
-                branch = f"figcraft/{request_id}-{digest(data)[:12]}"
+                branch = (record.get("publicado") or {}).get("rama") or f"figcraft/{request_id}-{digest(data)[:12]}"
                 selector = record["repo"]
+                done = record.get("aceptado") or {}
+                if done.get("rama") == branch:
+                    return {"repo": record["repo"], "ruta": record["ruta"], "rama": branch,
+                            "rama_principal": done.get("rama_principal"), "modo": "ya integrada",
+                            "commit": done.get("commit"), "enviado": False, "rama_borrada": False}
             else:
                 if not isinstance(branch, str) or not REVIEW_BRANCH.fullmatch(branch):
                     raise DesignError("La rama debe tener la forma figcraft/<solicitud>-<huella>")
@@ -388,12 +432,20 @@ class Service:
             parent = parents[0]
             changed = git(checkout, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", parent, review).decode().rstrip("\0").split("\0")
             changed = [entry for entry in changed if entry]
-            if len(changed) != 1:
-                raise DesignError("La rama de revisión cambia más de un archivo; revísala a mano")
-            path = changed[0]
+            designs = [entry for entry in changed if entry.endswith(".figcraft")]
+            if len(designs) != 1:
+                raise DesignError("La rama de revisión debe cambiar exactamente un .figcraft")
+            path = designs[0]
+            views_dir = Path(path).parent / "png"
+            views = [entry for entry in changed if entry != path]
+            if any(Path(entry).suffix != ".png" or Path(entry).parent != views_dir for entry in views):
+                raise DesignError("La rama de revisión cambia archivos fuera del diseño y su png/; revísala a mano")
             entry = target.tree_entry(path, review)
             if entry is None:
                 raise DesignError("La rama de revisión borra el diseño; acéptala a mano")
+            view_entries = {name: blob_entry(checkout, review, name) for name in views}
+            if any(value is None for value in view_entries.values()):
+                raise DesignError("La rama de revisión borra vistas; acéptala a mano")
             if record is not None and record["ruta"] != path:
                 raise DesignError("La rama no corresponde al archivo de la solicitud")
             base_ref = f"refs/remotes/origin/{base_branch}"
@@ -409,7 +461,7 @@ class Service:
                 if target.tree_entry(path, parent) != target.tree_entry(path, tip):
                     raise DesignError(f"El diseño cambió en {base_branch} después de la revisión; abre otra solicitud desde {base_branch} y reaplica")
                 mode = "merge"
-            result = {"repo": target.id, "ruta": path, "rama": branch, "revision": review,
+            result = {"repo": target.id, "ruta": path, "vistas": views, "rama": branch, "revision": review,
                       "rama_principal": base_branch, "base": tip, "modo": mode,
                       "commit": None, "enviado": False, "rama_borrada": False}
             if not apply:
@@ -421,6 +473,8 @@ class Service:
                     index = Path(temp) / "git-index"
                     git(checkout, "read-tree", tip, index=index)
                     git(checkout, "update-index", "--add", "--cacheinfo", entry[0], entry[1], path, index=index)
+                    for name, (view_mode, view_oid) in view_entries.items():
+                        git(checkout, "update-index", "--add", "--cacheinfo", view_mode, view_oid, name, index=index)
                     tree = git(checkout, "write-tree", index=index).decode().strip()
                 label = request_id or branch
                 message = f"Acepta diseño FigCraft: {path}\n\nSolicitud {label}, rama {branch}\n".encode()

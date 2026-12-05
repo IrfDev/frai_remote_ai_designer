@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import PurePosixPath
 
 from figcraft_mcp.backend import DesignError
 from figcraft_mcp.service import Service, approved_change
@@ -193,3 +194,27 @@ class DesignTests(unittest.TestCase):
         self.assertEqual(s.design_accept("direct", apply=True, push=True)["modo"], "fast-forward")
         with self.assertRaisesRegex(DesignError, "cambió"):
             s.design_accept("late", apply=True, push=True)
+
+    @unittest.skipUnless(shutil.which("figcraft-cli"), "figcraft-cli no está instalado")
+    def test_real_publish_and_accept_carry_png_views(self):
+        bare = self.root / "remote.git"
+        git(self.repo, "clone", "-q", "--bare", str(self.repo), str(bare))
+        git(self.repo, "config", f"url.{bare.as_uri()}.insteadOf", "https://github.com/Example/demo.git")
+        config = json.loads(self.config.read_text())
+        config["repositories"]["demo"].update(publish=True, accept=True)
+        self.config.write_text(json.dumps(config))
+        s = self.service
+        s.design_request("demo", self.path, "Diseño con vistas", "views")
+        s.design_edit("views", [{"command": "node.create", "params": {"type": "frame", "name": "Vista", "width": 300, "height": 120}}])
+        s.design_sync("views", "send", True)
+        s.design_export_preview("views", "01-vista.png", apply=True)
+        sent = s.design_publish("views", apply=True, push=True)
+        view = str(PurePosixPath(self.path).parent / "png" / "01-vista.png")
+        self.assertEqual(sent["vistas"], [view])
+        names = git(bare, "diff-tree", "--no-commit-id", "--name-only", "-r", sent["commit"]).decode().split()
+        self.assertEqual(sorted(names), sorted([self.path, view]))
+        accepted = s.design_accept("views", apply=True, push=True)
+        self.assertEqual((accepted["modo"], accepted["vistas"]), ("fast-forward", [view]))
+        self.assertEqual(git(bare, "rev-parse", "main").decode().strip(), sent["commit"])
+        self.assertEqual(git(bare, "show", f"main:{view}"), (self.repo / view).read_bytes())
+        self.assertEqual(s.design_accept("views")["modo"], "ya integrada")

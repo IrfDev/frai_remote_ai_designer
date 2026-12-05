@@ -36,7 +36,7 @@ El ID permite reintentar o retomar la misma solicitud. Antes de entregar, revisa
 
 `design_accept` cierra el ciclo. La rama de revisión debe tener un solo commit que cambie un solo `.figcraft`. Si la rama de edición no avanzó, la acepta con fast-forward. Si avanzó con otros archivos, crea un merge que conserva esos cambios y solo reemplaza el diseño. Si el diseño también cambió en la rama de edición, la rechaza: abre otra solicitud desde esa revisión y reaplica. El push no fuerza nada, así que una carrera con otro push falla sin perder datos. El checkout local no se toca; tráelo con `git pull` o con `design_sync` en modo pull. La solicitud guarda el commit aceptado en `design_status`.
 
-`design_publish` usa como padre la rama de edición de `origin`. Si esa rama cambió el archivo desde la revisión usada al abrir el diseño, devuelve un conflicto. Las ramas de revisión se llaman `figcraft/<id-de-solicitud>-<hash>`. Cada variante de contenido tiene su rama. La publicación incluye solo el editable. Las vistas PNG y el mapa de código se pueden revisar y versionar desde el checkout.
+`design_publish` usa como padre la rama de edición de `origin`. Si esa rama cambió el archivo desde la revisión usada al abrir el diseño, devuelve un conflicto. Las ramas de revisión se llaman `figcraft/<id-de-solicitud>-<hash>`. Cada variante de contenido tiene su rama. La publicación incluye el editable y las vistas PNG de su carpeta png/ que difieran de origin (las que deja design_export_preview); el mapa de código se versiona desde el checkout. Así el diseño aprobado termina completo en el repo del servicio, sin depender de dónde esté el checkout local.
 
 ## Instalar
 

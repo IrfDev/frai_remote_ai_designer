@@ -58,14 +58,14 @@ TOOLS = [
          request_id=string(), direction=choice("import", "export"), mapping_path=string(), apply=boolean),
     tool("design_fetch", "Actualiza las referencias remotas de origin para un checkout autorizado. Conserva el checkout y los borradores.", ("repo",), False,
          repo=string()),
-    tool("design_publish", "Prepara una rama de revisión con solo el archivo FigCraft. Con apply=true crea el commit local. Solo push=true envía la rama a origin, si el repo lo permite.", ("request_id",), False,
+    tool("design_publish", "Prepara una rama de revisión con el archivo FigCraft y sus vistas png/ exportadas (las que difieren de origin). Con apply=true crea el commit local. Solo push=true envía la rama a origin, si el repo lo permite.", ("request_id",), False,
          request_id=string(), apply=boolean, push=boolean),
 ]
 TOOLS.append(tool(
     "design_accept",
-    "Acepta un diseño: integra su rama de revisión figcraft/* en la rama de edición del repo (fast-forward, o merge que solo cambia el .figcraft). "
+    "Acepta un diseño: integra su rama de revisión figcraft/* en la rama de edición del repo (fast-forward, o merge que solo cambia el .figcraft y sus png/). "
     "Sin apply muestra el plan. Con apply=true y push=true lo envía a origin si el repo tiene accept habilitado y borra la rama de revisión. "
-    "Rechaza si el diseño cambió en la rama principal o si la rama toca otros archivos. No modifica el checkout local.",
+    "Rechaza si el diseño cambió en la rama principal o si la rama toca archivos fuera del diseño y su png/. No modifica el checkout local.",
     (), False, request_id=string(), repo=string(), branch=string(), apply=boolean, push=boolean, delete_branch=boolean))
 REGISTRY = {entry["name"]: entry for entry in TOOLS}
 NATIVE_RESULTS = {"design_context", "design_preview"}
