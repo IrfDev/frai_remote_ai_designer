@@ -1,0 +1,605 @@
+#!/usr/bin/env python3
+"""Consulta y valida el catálogo Markdown de Frai."""
+import argparse
+from datetime import date
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+import unicodedata
+from urllib.parse import urlsplit
+
+FILENAME = Path("03. Servicios/Catalogo-de-repositorios-y-clientes.md")
+SCHEMA = {
+    "Fuentes": "id fecha referencia alcance",
+    "Repositorios": "id nombre remoto rama ubicacion responsable estado evidencia",
+    "Componentes": "id nombre alias tipo repo ruta configuracion estado cobertura evidencia",
+    "Contratos": "id proveedor tipo entrada alias acceso origen recurso estado evidencia",
+    "Consumos": "id cliente contrato uso prueba estado evidencia",
+    "Propagaciones": "id origen destino motivo estado evidencia",
+    "Despliegues": "id componente entorno unidad manifiesto revision fecha estado evidencia",
+    "Datos": "id dueno motor rol ubicacion escritor lectores respaldo restauracion estado evidencia",
+    "Cobertura": "id alcance razon responsable comprobacion estado evidencia",
+}
+STATES = {"verificado", "documentado", "pendiente", "retirado"}
+ID = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+DELIMITER = re.compile(r":?-{3,}:?")
+PARAMETER = re.compile(r"\{[a-zA-Z_][a-zA-Z_0-9]*\}")
+
+
+class CatalogError(Exception):
+    pass
+
+
+def parts(value):
+    return value.split("<br>") if value else []
+
+
+def cells(line):
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip()[1:-1])]
+
+
+def render_cell(value):
+    return value or "—"
+
+
+def read_catalog(path):
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise CatalogError(str(error)) from error
+    if "<!-- frai-catalog:v1 -->" not in lines:
+        raise CatalogError(f"{path}: falta la marca frai-catalog:v1")
+    tables = {}
+    headers = set()
+    section = None
+    columns = None
+    pending_delimiter = False
+    fence = None
+    for number, line in enumerate(lines, 1):
+        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if marker and not fence:
+            fence = marker[1]
+            continue
+        if fence:
+            if line.strip() and set(line.strip()) == {fence[0]} and len(line.strip()) >= len(fence):
+                fence = None
+            continue
+        if line.startswith("## "):
+            if pending_delimiter:
+                raise CatalogError(f"Línea {number}: falta el separador de {section}")
+            section = line[3:] if line[3:] in SCHEMA else None
+            columns = None
+            if section:
+                if section in tables:
+                    raise CatalogError(f"Línea {number}: sección duplicada {section}")
+                tables[section] = {}
+            continue
+        if not section:
+            continue
+        line = line.strip()
+        if not line.startswith("|"):
+            if pending_delimiter:
+                raise CatalogError(f"Línea {number}: falta el separador de {section}")
+            continue
+        if not line.endswith("|"):
+            raise CatalogError(f"Línea {number}: falta el cierre de la fila")
+        row = cells(line)
+        if columns is None:
+            columns = SCHEMA[section].split()
+            if row != columns:
+                raise CatalogError(f"Línea {number}: columnas de {section}: {' | '.join(columns)}")
+            headers.add(section)
+            pending_delimiter = True
+            continue
+        if len(row) != len(columns):
+            raise CatalogError(f"Línea {number}: número de celdas incorrecto en {section}")
+        if pending_delimiter:
+            if not all(DELIMITER.fullmatch(cell) for cell in row):
+                raise CatalogError(f"Línea {number}: separador de tabla inválido")
+            pending_delimiter = False
+            continue
+        values = {
+            key: "" if value == "—" else value.removeprefix("`").removesuffix("`").replace(r"\|", "|")
+            for key, value in zip(columns, row)
+        }
+        key = values["id"]
+        if not ID.fullmatch(key) or key in tables[section]:
+            raise CatalogError(f"Línea {number}: ID inválido o duplicado en {section}: {key}")
+        tables[section][key] = values
+    if pending_delimiter:
+        raise CatalogError(f"Falta el separador de {section}")
+    for section in SCHEMA:
+        if section not in headers:
+            raise CatalogError(f"Falta la tabla {section}")
+    validate(tables)
+    return tables
+
+
+def normalize(value):
+    return "".join(
+        character for character in unicodedata.normalize("NFKD", value.casefold().strip())
+        if not unicodedata.combining(character)
+    )
+
+
+def repo_key(value):
+    value = normalize(value).rstrip("/")
+    for prefix in ("https://github.com/", "ssh://git@github.com/", "git@github.com:", "github.com/"):
+        if value.startswith(prefix):
+            value = value[len(prefix):]
+            break
+    return value.removesuffix(".git")
+
+
+def relative(value):
+    path = PurePosixPath(value)
+    return bool(value) and not path.is_absolute() and ".." not in path.parts and "\\" not in value
+
+
+def within(path, parent):
+    return relative(path) and relative(parent) and PurePosixPath(path).is_relative_to(PurePosixPath(parent))
+
+
+def validate(tables):
+    optional = {
+        "Repositorios": {"remoto", "rama", "ubicacion"},
+        "Componentes": {"alias", "repo", "ruta", "configuracion"},
+        "Contratos": {"alias", "recurso"},
+        "Despliegues": {"manifiesto", "revision"},
+        "Datos": {"lectores"},
+    }
+    references = {
+        "Componentes": {"repo": "Repositorios"},
+        "Contratos": {"proveedor": "Componentes", "recurso": "Contratos"},
+        "Consumos": {"cliente": "Componentes", "contrato": "Contratos"},
+        "Propagaciones": {"origen": "Contratos", "destino": "Contratos"},
+        "Despliegues": {"componente": "Componentes"},
+        "Datos": {"dueno": "Componentes", "lectores": "Componentes"},
+    }
+    errors = []
+    pairs = set()
+    for section, rows in tables.items():
+        for row in rows.values():
+            label = f"{section}/{row['id']}"
+            for field, value in row.items():
+                if not value and field not in optional.get(section, ()):
+                    errors.append(f"{label}: falta {field}")
+            if "estado" in row and row["estado"] not in STATES:
+                errors.append(f"{label}: estado inválido")
+            if "fecha" in row:
+                try:
+                    if not DATE.fullmatch(row["fecha"]):
+                        raise ValueError
+                    date.fromisoformat(row["fecha"])
+                except ValueError:
+                    errors.append(f"{label}: fecha inválida (AAAA-MM-DD)")
+            targets = references.get(section, {}).copy()
+            if "evidencia" in row:
+                targets["evidencia"] = "Fuentes"
+            for field, target in targets.items():
+                values = parts(row[field]) if field in {"evidencia", "lectores"} else [row[field]]
+                for value in values:
+                    if value and value not in tables[target]:
+                        errors.append(f"{label}: {field} hace referencia a {value}, ausente en {target}")
+            if section == "Repositorios" and not (row["remoto"] or row["ubicacion"]):
+                errors.append(f"{label}: indica remoto o ubicación")
+            if section == "Componentes":
+                if row["cobertura"] not in {"parcial", "completa"}:
+                    errors.append(f"{label}: cobertura inválida")
+                if bool(row["repo"]) != bool(row["ruta"]) or (row["ruta"] and not relative(row["ruta"])):
+                    errors.append(f"{label}: indica repo y ruta relativa juntos")
+                if not (row["repo"] or row["configuracion"]):
+                    errors.append(f"{label}: falta un lugar de edición")
+            if section == "Contratos" and row["recurso"] in rows:
+                resource = rows[row["recurso"]]
+                if resource["tipo"] != "MCP" or resource["proveedor"] != row["proveedor"] or resource is row:
+                    errors.append(f"{label}: recurso MCP inválido para esta operación")
+            if section in {"Consumos", "Propagaciones"}:
+                fields = ("cliente", "contrato") if section == "Consumos" else ("origen", "destino")
+                pair = (section, *(row[field] for field in fields))
+                if pair in pairs:
+                    errors.append(f"{label}: relación duplicada")
+                pairs.add(pair)
+                if section == "Propagaciones" and row["origen"] == row["destino"]:
+                    errors.append(f"{label}: un contrato no se propaga a sí mismo")
+    if errors:
+        raise CatalogError("\n".join(errors))
+
+
+def catalog_path(explicit):
+    if explicit:
+        return Path(explicit).expanduser()
+    override = os.getenv("FRAI_CATALOG")
+    if override:
+        return Path(override).expanduser()
+    script = Path(__file__).resolve().parent
+    roots = [Path.cwd(), *Path.cwd().parents, script, script.parent / "frai",
+             script.parent / "notes_frai", Path.home() / "notes/frai"]
+    for root in roots:
+        candidate = root / FILENAME
+        if candidate.is_file():
+            return candidate
+    raise CatalogError("No encontré el catálogo. Indica --catalog ARCHIVO o FRAI_CATALOG.")
+
+
+def route_match(query, entry):
+    if not entry.startswith("/") or not query.startswith("/"):
+        return False
+    if entry == "/":
+        return query == "/"
+    pattern = "[^/]+".join(re.escape(segment) for segment in PARAMETER.split(entry))
+    if entry.endswith("/") or entry.endswith("/*"):
+        prefix = entry.removesuffix("*")
+        return query == prefix.rstrip("/") or query.startswith(prefix)
+    return bool(re.fullmatch(pattern, query))
+
+
+def matches(query, fields):
+    return any(query in normalize(field) for field in fields if field)
+
+
+def repo_matches(query, repo):
+    if not repo:
+        return False
+    names = {repo_key(repo[key]) for key in ("id", "nombre", "remoto")}
+    return repo_key(query) in names | {name.rsplit("/", 1)[-1] for name in names}
+
+
+def find(tables, query, repo=None, path=None):
+    query = normalize(query or "")
+    host = None
+    if query.startswith(("https://", "http://")):
+        address = urlsplit(query)
+        if address.hostname == "github.com":
+            repo = repo or query
+            query = ""
+        elif address.path in {"", "/"}:
+            query = address.hostname or query
+        else:
+            host = address.hostname
+            query = address.path
+    query = query.split("?", 1)[0].rstrip("/") or ("/" if query.startswith("/") else "")
+    repos, components, contracts = (tables[key] for key in ("Repositorios", "Componentes", "Contratos"))
+    known_hosts = {alias for component in components.values() for alias in parts(normalize(component["alias"]))
+                   if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", alias)}
+    matched_components = {}
+    precise_routes = {}
+    for component in components.values():
+        source = repos.get(component["repo"])
+        if repo and not repo_matches(repo, source):
+            continue
+        if host in known_hosts and host not in parts(normalize(component["alias"])):
+            continue
+        if path and (not component["ruta"] or not (
+            within(path, component["ruta"]) or within(component["ruta"], path)
+        )):
+            continue
+        owned = [contract for contract in contracts.values() if contract["proveedor"] == component["id"]]
+        precise = [
+            contract for contract in owned if query.startswith("/") and any(
+                query == normalize(entry) or route_match(query, normalize(entry))
+                for entry in parts(contract["entrada"])
+            )
+        ]
+        if precise:
+            precise_routes[component["id"]] = precise
+        matched_contracts = [
+            contract for contract in owned
+            if query and (
+                matches(query, [contract["id"], *parts(contract["alias"])])
+                or any(normalize(entry) == query or route_match(query, normalize(entry))
+                       or (query != "/" and query in normalize(entry)) for entry in parts(contract["entrada"]))
+            )
+        ]
+        fields = [component["id"], component["nombre"], component["ruta"],
+                  component["configuracion"], *parts(component["alias"])]
+        if source:
+            fields.extend(source[key] for key in ("id", "nombre", "remoto"))
+        if not query or matched_contracts or matches(query, fields):
+            matched_components[component["id"]] = matched_contracts or owned
+    if precise_routes:
+        matched_components = precise_routes
+    if path:
+        depths = {}
+        for key in matched_components:
+            component = components[key]
+            route = component["ruta"]
+            if within(path, route):
+                source = component["repo"]
+                depths[source] = max(depths.get(source, 0), len(PurePosixPath(route).parts))
+        matched_components = {
+            key: owned for key, owned in matched_components.items()
+            if within(components[key]["ruta"], path)
+            or len(PurePosixPath(components[key]["ruta"]).parts) >= depths.get(components[key]["repo"], 0)
+        }
+    return matched_components
+
+
+def checkout_candidates(tables, component):
+    repo = tables["Repositorios"].get(component["repo"])
+    return {"componente": component, "repositorio": repo}
+
+
+def describe(tables, selected):
+    return [
+        {
+            **checkout_candidates(tables, tables["Componentes"][key]),
+            "contratos": contracts,
+            "despliegues": [row for row in tables["Despliegues"].values() if row["componente"] == key],
+            "datos": [row for row in tables["Datos"].values() if row["dueno"] == key or key in parts(row["lectores"])],
+        }
+        for key, contracts in selected.items()
+    ]
+
+
+def impact(tables, selected, contract_query, transitive):
+    contracts = tables["Contratos"]
+    roots = {contract["id"] for owned in selected.values() for contract in owned}
+    if contract_query:
+        query = normalize(contract_query)
+        roots = {key for key in roots if any(
+            query == normalize(value) or route_match(query, normalize(value))
+            for value in [key, *parts(contracts[key]["alias"]), *parts(contracts[key]["entrada"])]
+        )}
+        if not roots:
+            raise CatalogError(f"El objetivo no publica el contrato {contract_query}")
+    by_source = {}
+    for contract in contracts.values():
+        if contract["recurso"] and contract["estado"] != "retirado":
+            key = contract["id"]
+            by_source[key] = [{
+                "id": f"{key}-recurso", "origen": key, "destino": contract["recurso"],
+                "motivo": "La firma se publica en el catálogo de este recurso MCP.",
+                "estado": contract["estado"], "evidencia": contract["evidencia"],
+            }]
+    for link in tables["Propagaciones"].values():
+        if link["estado"] != "retirado":
+            by_source.setdefault(link["origen"], []).append(link)
+    visited = set(roots)
+    pending = sorted(roots)
+    propagated = []
+    while transitive and pending:
+        source = pending.pop(0)
+        for link in by_source.get(source, []):
+            destination = link["destino"]
+            propagated.append(link)
+            if destination not in visited:
+                visited.add(destination)
+                pending.append(destination)
+    targets = {
+        key: [contract for contract in contracts.values()
+              if contract["id"] in (roots if contract_query else visited) and contract["proveedor"] == key]
+        for key in selected
+    }
+    if contract_query:
+        targets = {key: rows for key, rows in targets.items() if rows}
+    clients = []
+    for row in tables["Consumos"].values():
+        if row["contrato"] not in visited:
+            continue
+        client = tables["Componentes"][row["cliente"]]
+        clients.append({
+            **checkout_candidates(tables, client), "consumo": row,
+            "contrato": contracts[row["contrato"]],
+            "alcance": "directo" if row["contrato"] in roots else "indirecto",
+            "despliegues": [item for item in tables["Despliegues"].values() if item["componente"] == client["id"]],
+        })
+    target_details = describe(tables, targets)
+    return {"objetivos": target_details, "consumidores": clients,
+            "propagaciones": propagated,
+            "cobertura": "parcial" if (
+                any(row["componente"]["cobertura"] != "completa" for row in target_details)
+                or any(row["consumo"]["estado"] == "pendiente" for row in clients)
+                or any(row["estado"] == "pendiente" for row in propagated)
+                or any(tables["Componentes"][contracts[key]["proveedor"]]["cobertura"] != "completa"
+                       or contracts[key]["estado"] == "pendiente" for key in visited)
+            ) else "completa"}
+
+
+def source_rows(tables, result):
+    found = set()
+
+    def visit(value):
+        if isinstance(value, dict):
+            found.update(parts(value.get("evidencia", "")))
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(result)
+    return [tables["Fuentes"][key] for key in tables["Fuentes"] if key in found]
+
+
+def markdown_table(columns, rows):
+    yield "| " + " | ".join(columns) + " |"
+    yield "| " + " | ".join("---" for _ in columns) + " |"
+    for row in rows:
+        yield "| " + " | ".join(render_cell(row[key]).replace("|", r"\|") for key in columns) + " |"
+
+
+def display_row(row, omit=()):
+    return " · ".join(f"{key}={value.replace('<br>', ', ')}"
+                      for key, value in row.items() if key not in omit and value)
+
+
+def show_component(item, heading):
+    component, repo = item["componente"], item["repositorio"]
+    print(f"{heading} {component['nombre']} [{component['id']}]")
+    if repo:
+        print(f"  Edición en {repo['nombre']} / {component['ruta']} · {repo['remoto'] or repo['ubicacion']}"
+              f" · rama {repo['rama'] or 'por confirmar'} · remoto {repo['estado']} ({repo['evidencia']})")
+    if component["configuracion"]:
+        print(f"  Configuración en {component['configuracion']}")
+    print(f"  {component['estado']} · cobertura {component['cobertura']} · {component['evidencia']}")
+    for row in item.get("contratos", []):
+        print("  Contrato " + display_row(row, {"proveedor"}))
+    for row in item.get("despliegues", []):
+        print("  Despliegue " + display_row(row, {"componente"}))
+    for row in item.get("datos", []):
+        print("  Datos " + display_row(row))
+
+
+def output(result, mode):
+    if mode == "json":
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    for item in result["objetivos"]:
+        show_component(item, "##")
+    if "consumidores" in result:
+        print(f"\nCobertura {result['cobertura']}")
+        print("\n## Consumidores y comprobaciones")
+        if not result["consumidores"]:
+            print("Sin relaciones registradas para esta selección.")
+        for client in result["consumidores"]:
+            row = client["consumo"]
+            show_component(client, f"\n- {client['alcance']} / {row['estado']} / {row['contrato']} →")
+            print(f"  Uso en {row['uso']} · prueba {row['prueba']} · {row['evidencia']}")
+        for link in result["propagaciones"]:
+            print("  Propagación " + display_row(link))
+    print("\n## Evidencia")
+    for row in result["fuentes"]:
+        print(f"- {row['id']} · {row['fecha']} · {row['referencia']} · {row['alcance']}")
+
+
+def coverage(tables):
+    return {
+        "totales": {section: len(rows) for section, rows in tables.items()},
+        "componentes_parciales": [row["id"] for row in tables["Componentes"].values()
+                                 if row["cobertura"] == "parcial"],
+        "pendientes": {section: [row["id"] for row in rows.values() if row.get("estado") == "pendiente"]
+                       for section, rows in tables.items()},
+        "inventario": list(tables["Cobertura"].values()),
+    }
+
+
+def git_read(checkout, *args):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(checkout), *args], capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CatalogError(f"{checkout}: {error}") from error
+    if result.returncode:
+        raise CatalogError(f"{checkout}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def checkouts(tables, arguments):
+    errors = []
+    scanned = set()
+    for item in arguments:
+        repo_id, _, directory = item.partition("=")
+        if not directory or repo_id not in tables["Repositorios"] or repo_id in scanned:
+            raise CatalogError(f"Usa --checkout ID=CARPETA con un repo conocido y único: {item}")
+        scanned.add(repo_id)
+        checkout = Path(directory).expanduser().resolve()
+        root = Path(git_read(checkout, "rev-parse", "--show-toplevel")).resolve()
+        if checkout != root:
+            raise CatalogError(f"{checkout}: indica la raíz del checkout {root}")
+        repo = tables["Repositorios"][repo_id]
+        revision = git_read(checkout, "rev-parse", "HEAD")
+        if repo["remoto"]:
+            remote = git_read(checkout, "remote", "get-url", "origin")
+            if repo_key(remote) != repo_key(repo["remoto"]):
+                errors.append(f"{repo_id}: el remoto origin difiere del catálogo")
+        components = [row for row in tables["Componentes"].values()
+                      if row["repo"] == repo_id and row["estado"] != "retirado"]
+        verified = set()
+        for row in components:
+            if row["estado"] != "pendiente":
+                verified.add(row["ruta"])
+            for deploy in tables["Despliegues"].values():
+                if deploy["componente"] == row["id"] and deploy["manifiesto"] and deploy["estado"] != "pendiente":
+                    if relative(deploy["manifiesto"]):
+                        verified.add(deploy["manifiesto"])
+        for path in sorted(verified):
+            if path != ".":
+                try:
+                    git_read(checkout, "cat-file", "-e", f"{revision}:{path.rstrip('/')}")
+                except CatalogError:
+                    errors.append(f"{repo_id}: falta {path} en {revision[:12]}")
+        print(f"{repo_id} · {revision[:12]} · {len(verified)} rutas contrastadas en Git")
+    if errors:
+        raise CatalogError("\n".join(errors))
+
+
+def add_format(parser, choices):
+    parser.add_argument("--format", choices=choices, default=choices[0])
+
+
+def selection_options(parser):
+    parser.add_argument("query", nargs="?", help="Nombre, ID, URL, endpoint, herramienta o alias")
+    parser.add_argument("--repo", help="ID, nombre o remoto del repositorio")
+    parser.add_argument("--path", help="Ruta relativa, archivo o directorio del repositorio")
+    add_format(parser, ("text", "json"))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--catalog", metavar="ARCHIVO", help="Nota Markdown del vault (también FRAI_CATALOG)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    selection_options(commands.add_parser("find", help="Ubica el componente y su código o configuración"))
+    impact_parser = commands.add_parser("impact", help="Lista consumidores y pruebas por contrato")
+    selection_options(impact_parser)
+    impact_parser.add_argument("--contract", help="ID, alias o entrada exacta del contrato")
+    impact_parser.add_argument("--transitive", action="store_true", help="Sigue propagaciones registradas")
+    coverage_parser = commands.add_parser("coverage", help="Resume alcance y comprobaciones pendientes")
+    add_format(coverage_parser, ("text", "json"))
+    export_parser = commands.add_parser("export", help="Genera una vista Markdown o JSON a stdout")
+    add_format(export_parser, ("markdown", "json"))
+    validate_parser = commands.add_parser("validate", help="Valida la nota y opcionalmente contrasta checkouts")
+    validate_parser.add_argument("--checkout", action="append", default=[], metavar="ID=CARPETA")
+    args = parser.parse_args(argv)
+    try:
+        path = catalog_path(args.catalog)
+        tables = read_catalog(path)
+        if args.command == "validate":
+            checkouts(tables, args.checkout)
+            print(f"Catálogo válido · {sum(map(len, tables.values()))} registros · {path}")
+        elif args.command == "coverage":
+            result = coverage(tables)
+            if args.format == "json":
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                for section, count in result["totales"].items():
+                    print(f"{section} · {count}")
+                print(f"Componentes con cobertura parcial · {len(result['componentes_parciales'])}")
+                for row in result["inventario"]:
+                    print("- " + display_row(row))
+        elif args.command == "export":
+            if args.format == "json":
+                print(json.dumps({"version": 1, "tablas": tables}, ensure_ascii=False, indent=2))
+            else:
+                print("# Catálogo de Frai\n\n<!-- frai-catalog:v1 -->\n")
+                for section in tables:
+                    print(f"- [{section}](#{section.lower()})")
+                for section, rows in tables.items():
+                    print(f"\n## {section}\n")
+                    print("\n".join(markdown_table(SCHEMA[section].split(), rows.values())))
+        else:
+            if not (args.query or args.repo or args.path or getattr(args, "contract", None)):
+                parser.error("Indica un nombre, --repo, --path o --contract")
+            if args.path and not relative(args.path):
+                parser.error("--path requiere una ruta relativa del repo")
+            selected = find(tables, args.query, args.repo, args.path)
+            if not selected:
+                print("No hay coincidencias en el catálogo.", file=sys.stderr)
+                return 1
+            result = (impact(tables, selected, args.contract, args.transitive)
+                      if args.command == "impact" else {"objetivos": describe(tables, selected)})
+            result["fuentes"] = source_rows(tables, result)
+            output(result, args.format)
+    except (CatalogError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
