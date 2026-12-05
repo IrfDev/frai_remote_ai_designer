@@ -69,3 +69,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 Las pruebas de integración con FigCraft crean archivos de verdad, abren contexto, renderizan PNG, verifican conflictos y publican una rama a un remoto de prueba. Se omiten automáticamente en entornos que carecen del binario. El catálogo y el protocolo MCP tienen pruebas sin esa dependencia.
+
+## Publicación HTTPS en la Raspberry Pi
+
+La misma implementación de herramientas también corre con Streamable HTTP y OAuth 2.1. El patrón es el de ANCLA Búsqueda: nginx en `irf-webserver` publica, y el servicio con su motor nativo corre en fry. La [guía de despliegue](docs/publicacion-pi.md) cubre la ruta, instalación, verificación y cambio de clientes.
