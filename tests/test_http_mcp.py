@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from deploy.install_pi_nginx import INSTALL_LINE, render_site, render_snippet
+from deploy.install_pi_nginx import INSTALL_LINE, render_site, render_snippet, wait_for_proxy
 from test_catalog import note
 
 
@@ -35,6 +36,13 @@ class NginxConfigTests(unittest.TestCase):
         for original in ["server {}", "    server_name ancla.irf.rocks;\n    server_name ancla.irf.rocks;\n"]:
             with self.assertRaises(ValueError):
                 render_site(original)
+
+    def test_readiness_allows_previous_worker_to_finish(self):
+        with patch("deploy.install_pi_nginx.proxy_smoke",
+                   side_effect=[ValueError("worker aún sirviendo la config anterior"), None]) as probe:
+            with patch("deploy.install_pi_nginx.sleep"):
+                wait_for_proxy()
+        self.assertEqual(probe.call_count, 2)
 
 
 @unittest.skipUnless(find_spec("mcp"), "requiere requirements-http.txt")

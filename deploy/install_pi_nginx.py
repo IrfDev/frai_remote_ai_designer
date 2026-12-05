@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from time import monotonic, sleep
 
 
 HOST = "ancla.irf.rocks"
@@ -70,14 +71,15 @@ def replace(path, content, mode=0o644):
 
 
 def upstream_preflight(upstream):
-    result = run("curl", "--silent", "--show-error", "--fail", "--max-time", "8",
+    result = run("curl", "--noproxy", "*", "--silent", "--show-error", "--fail", "--max-time", "8",
                  "-H", f"Host: {HOST}", f"http://{upstream}{PREFIX}/healthz")
     if json.loads(result).get("service") != "frai-figcraft":
         raise ValueError("El upstream no es Frai FigCraft.")
 
 
 def proxy_smoke():
-    command = ("curl", "--silent", "--show-error", "--max-time", "8", "--resolve", f"{HOST}:443:127.0.0.1")
+    command = ("curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "4",
+               "--resolve", f"{HOST}:443:127.0.0.1")
     base = f"https://{HOST}"
     metadata = json.loads(run(*command, "--fail", base + PROTECTED))
     if metadata.get("resource") != base + PREFIX + "/mcp":
@@ -93,6 +95,19 @@ def proxy_smoke():
         raise ValueError("La ruta ANCLA Búsqueda cambió durante la instalación.")
 
 
+def wait_for_proxy(timeout=12):
+    until = monotonic() + timeout
+    while True:
+        try:
+            proxy_smoke()
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as failure:
+            if monotonic() >= until:
+                detail = (getattr(failure, "stderr", None) or str(failure)).strip()
+                raise ValueError(f"El nginx de la Pi no pasó la comprobación: {detail}") from failure
+            sleep(0.35)
+
+
 def deploy(upstream):
     if os.geteuid() != 0:
         raise SystemExit("El cambio de nginx necesita sudo.")
@@ -105,7 +120,7 @@ def deploy(upstream):
     destination = render_site(original)
     snippet = render_snippet(upstream)
     if destination == original and previous == snippet:
-        proxy_smoke()
+        wait_for_proxy()
         return
     if previous is not None and not previous.startswith("# Publicación Frai FigCraft. Administrado"):
         raise SystemExit("Existe un snippet con el mismo nombre y distinto propietario. Revísalo primero.")
@@ -119,7 +134,7 @@ def deploy(upstream):
         replace(SITE, destination)
         run("nginx", "-t")
         run("systemctl", "reload", "nginx")
-        proxy_smoke()
+        wait_for_proxy()
     except BaseException:
         replace(SITE, original)
         if previous is None:
