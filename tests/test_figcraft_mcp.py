@@ -195,32 +195,11 @@ class DesignTests(unittest.TestCase):
         with self.assertRaisesRegex(DesignError, "cambió"):
             s.design_accept("late", apply=True, push=True)
 
-    def test_svg_import_rejects_unsafe_input_and_system_sections(self):
+    def test_system_sections_pick_visual_rules(self):
         from figcraft_mcp.service import system_sections
-        s = self.service
-        s.design_request("demo", self.path, "Mock SVG", "svgcheck")
-        for bad, reason in [
-            ("<html>nada de svg aquí, solo texto largo</html>", "no parece"),
-            ('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://example.com/a.png"/></svg>', "externos"),
-            ('<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg>&x;</svg>', "DOCTYPE"),
-            ('<svg><rect style="fill:url(//evil/x)"/></svg>', "externos"),
-        ]:
-            with self.assertRaisesRegex(DesignError, reason):
-                s.design_import_svg("svgcheck", bad)
         readme = "# D\n\n## Pantallas\nuno\n\n## Reglas visuales\n- Azul acción\n\n## Regenerar\nx\n"
         self.assertEqual(system_sections(readme), "## Reglas visuales\n- Azul acción")
         self.assertEqual(system_sections("# Sin secciones"), "# Sin secciones")
-
-    @unittest.skipUnless(shutil.which("figcraft-cli"), "figcraft-cli no está instalado")
-    def test_real_svg_mock_becomes_editable_layers(self):
-        s = self.service
-        s.design_request("demo", self.path, "Mock SVG real", "svgmock")
-        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="390" height="200" viewBox="0 0 390 200">'
-               '<rect width="390" height="200" rx="16" fill="#16181c"/>'
-               '<text x="24" y="40" font-family="Inter" font-size="14" fill="#ffffff">Move zone</text></svg>')
-        imported = s.design_import_svg("svgmock", svg, name="Mock · Move zone", x=-500, y=0)
-        self.assertTrue(imported["importado"])
-        self.assertIn("Mock · Move zone", json.dumps(s.design_context("svgmock"), ensure_ascii=False))
 
     @unittest.skipUnless(shutil.which("figcraft-cli"), "figcraft-cli no está instalado")
     def test_real_publish_and_accept_carry_png_views(self):

@@ -8,10 +8,8 @@ import tempfile
 from .backend import DesignError, FigCraft, object_from_result
 from .store import MAX_MAPPING, atomic, digest, git, normal_path, read_file
 
-MAX_SVG = 2 * 1024 * 1024
 MAX_SYSTEM_TEXT = 512 * 1024
 TOKEN_FILES = ("design-system.json", "tokens.json", "design-system.md")
-EXTERNAL_REF = re.compile(r"""(?:href|src)\s*=\s*["']\s*(?:https?:|file:|//|ftp:)|url\(\s*["']?\s*(?:https?:|file:|//)""", re.I)
 SYSTEM_HEADINGS = re.compile(r"sistema visual|reglas visuales|design system|tokens|tipograf|colores|componentes", re.I)
 
 
@@ -147,46 +145,6 @@ class Service:
                 atomic(draft, rendered, new_only=initial is None)
             self.store.save(directory, record)
             return {**self.describe(record, directory, repo), "figcraft": native}
-
-    def design_import_svg(self, request_id, svg, name=None, x=None, y=None):
-        """Convierte un mock SVG en capas editables del borrador (frame con formas y texto)."""
-        if not isinstance(svg, str) or not 20 <= len(svg.encode()) <= MAX_SVG:
-            raise DesignError("Envía el SVG como texto, de 20 bytes a 2 MiB")
-        lowered = svg.lower()
-        if "<svg" not in lowered[:4000]:
-            raise DesignError("El texto no parece un SVG")
-        if "<!doctype" in lowered or "<!entity" in lowered:
-            raise DesignError("El SVG no puede declarar DOCTYPE ni entidades")
-        if EXTERNAL_REF.search(svg):
-            raise DesignError("El SVG no puede referenciar URLs ni archivos externos; incrusta imágenes como data:")
-        if name is not None and (not isinstance(name, str) or not 1 <= len(name) <= 120):
-            raise DesignError("name admite de 1 a 120 caracteres")
-        with self.store.lock():
-            record, directory = self.store.record(request_id)
-            repo = self.store.repository(record["repo"])
-            draft = directory / "design.figcraft"
-            initial = read_file(draft)
-            with tempfile.TemporaryDirectory(prefix=".figcraft-", dir=directory) as temp:
-                folder = Path(temp)
-                original = folder / "input.figcraft"
-                if initial is not None:
-                    atomic(original, initial)
-                source = folder / "mock.svg"
-                atomic(source, svg.encode())
-                output = folder / "output.figcraft"
-                engine = self.engine()
-                imported = engine.import_svg(original, source, output, x, y)
-                ids = [item.get("id") for item in imported if isinstance(item, dict) and "id" in item] \
-                    if isinstance(imported, list) else []
-                if name and ids:
-                    renamed = folder / "renamed.figcraft"
-                    engine.edit(output, renamed, [{"command": "node.set", "params": {"id": ids[0], "name": name}}])
-                    output = renamed
-                if read_file(draft) != initial:
-                    raise DesignError("El editor cambió el borrador durante la importación; vuelve a abrirlo")
-                atomic(draft, read_file(output), new_only=initial is None)
-            self.store.save(directory, record)
-            return {**self.describe(record, directory, repo), "importado": ids, "figcraft": imported}
 
     def design_system(self, repo, path=None):
         """Sistema de diseño de un repo: reglas del README, tokens versionados y estilos nativos de FigCraft."""
