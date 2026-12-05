@@ -48,6 +48,7 @@ DEMO = {
     "Cobertura": [
         ["mobile-gap", "Rastreo del móvil", "Uso por confirmar", "Owner", "Comprobar uso de prueba", "pendiente", "src"],
     ],
+    "Diseños": [],
 }
 
 

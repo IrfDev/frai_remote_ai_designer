@@ -1,78 +1,71 @@
-# Frai Catalog
+# Frai Remote AI Designer
 
-Índice de repositorios, contratos y clientes para cambiar servicios de Frai desde Codex. La fuente editable es la nota `03. Servicios/Catalogo-de-repositorios-y-clientes.md` del vault privado `notes_frai`. La CLI lee Markdown y funciona localmente con Python 3.10 o superior. Git solo es necesario para contrastar checkouts.
+Servidor MCP de FigCraft para pedir, revisar, editar, sincronizar y entregar diseños guardados en los repositorios de los servicios de Frai. Reutiliza el catálogo Markdown de `notes_frai` para resolver el componente, el repo canónico y la carpeta FigCraft.
 
-## Instalar y comprobar
+Studio conserva su estructura `studio/diseno/`, con el editable `frai-studio.figcraft`, las vistas en `png/` y su `README.md`. Los demás servicios se habilitan registrando su carpeta real y autorizando un checkout local. El MCP trabaja con FigCraft nativo sin ventana. El editor de escritorio puede abrir el archivo de trabajo que devuelve la solicitud.
 
-Desde la carpeta donde quieras colocar los repositorios, si todavía no los tienes:
+## Usar desde Codex
 
-```sh
-git clone git@github.com:IrfDev/frai_remote_ai_designer.git
-git clone git@github.com:IrfDev/notes_frai.git
-cd frai_remote_ai_designer
-./frai-catalog validate
-```
-
-Desde el checkout de la CLI puedes instalar el comando para tu usuario:
-
-```sh
-mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/frai-catalog" "$HOME/.local/bin/frai-catalog"
-"$HOME/.local/bin/frai-catalog" validate
-```
-
-Si te conviene invocarlo por nombre, incluye `$HOME/.local/bin` en `PATH`. Para desinstalar, elimina ese enlace simbólico. El catálogo se busca en el directorio actual y sus padres, junto al checkout de la CLI (repos hermanos `frai` o `notes_frai`) y en `~/notes/frai`. Usa `--catalog /ruta/a/la/nota.md` antes del subcomando, o la variable `FRAI_CATALOG`, para fijar un checkout concreto. `validate` imprime la ruta que efectivamente leyó.
-
-## Consultar antes de editar
-
-```sh
-frai-catalog find studio.irf.rocks
-frai-catalog find 'https://studio.irf.rocks/api/projects/demo/edit'
-frai-catalog find finance_period
-frai-catalog impact sports-overlay --contract garmin-readers
-frai-catalog impact sports-overlay --contract garmin-readers --transitive
-frai-catalog impact --repo IrfDev/ai-home-services --path studio/web/
-frai-catalog impact --contract finance-period --transitive --format json
-frai-catalog coverage
-```
-
-- `find` devuelve los IDs que coinciden, su lugar de edición, contratos, despliegues, datos y fuentes. Reconoce alias, rutas concretas para endpoints parametrizados y remotos GitHub.
-- `impact` devuelve los contratos seleccionados y las relaciones concretas que hay que revisar, incluida una prueba por consumidor. `--transitive` sigue únicamente las propagaciones registradas y marca el resultado indirecto. Una misma app puede aparecer en varias relaciones si el cambio alcanza varios contratos.
-- `--path` selecciona una carpeta y los componentes dentro de ella. Para un archivo o subcarpeta muestra primero el ámbito más específico del checkout. Combínalo con `--repo` cuando distintos repos usen la misma carpeta.
-- `coverage` explica qué quedó sin rastrear. Un consumo `pendiente` se presenta como hipótesis y uno `retirado` como evidencia histórica. Una consulta con cobertura parcial puede omitir clientes desconocidos.
-- En JSON, `objetivos` incluye repositorio, componente, contratos, despliegues y datos. `impact` agrega `consumidores`, `propagaciones` y `cobertura`. `fuentes` contiene las referencias efectivamente citadas.
-
-## Mantener las fichas
-
-Edita las tablas desde Obsidian o el editor. Conserva los encabezados, usa `—` en campos opcionales y `<br>` para valores múltiples. Escribe un separador vertical literal como `\|`. La versión del formato está en el comentario `frai-catalog:v1`.
-
-| Tabla | Qué registra |
+| Necesidad | Herramienta |
 | --- | --- |
-| Fuentes | Fecha, referencia y alcance de lo observado. |
-| Repositorios | Remoto, rama de edición, checkout conocido y responsable. |
-| Componentes | Ubicación Git o configuración administrada. Una ficha por ámbito de edición. |
-| Contratos | Proveedor, entrada, alias, superficie de lectura/escritura, referencia al código y recurso MCP si aplica. |
-| Consumos | Una fila por par cliente–contrato, lugar de uso y comprobación. |
-| Propagaciones | Una fila por par de contratos cuando un cambio puede alcanzar al segundo. |
-| Despliegues | Entorno, unidad, manifiesto y revisión observada con fecha. |
-| Datos | Dueño, rol, escritores, lectores y comprobación de respaldo y recuperación. |
-| Cobertura | Huecos, motivo y siguiente comprobación. |
+| Encontrar los diseños de Studio | `design_index` con `repo: "studio.irf.rocks"`. Devuelve el editable, el README y las vistas PNG versionadas. |
+| Pedir un diseño | `design_request` con repo o alias, ruta relativa y brief. Si la ruta existe, crea una copia de trabajo. Una ruta nueva abre una solicitud lista para editar. |
+| Revisar o editar | `design_context` devuelve capas y propiedades, `design_preview` devuelve un PNG inline y `design_edit` aplica un lote de comandos nativos. `design_commands` muestra el esquema de los comandos. |
+| Guardar vista para revisar en Git | `design_export_preview` escribe en el `png/` junto al diseño con `apply: true`. Para reemplazar un PNG diferente se confirma su hash. |
+| Traer o enviar el editable | `design_sync` muestra primero la dirección y las huellas. Con `apply: true` trae del checkout o entrega al checkout. Los cambios de ambos lados se muestran como conflicto. |
+| Versionar y enviar una revisión | `design_stage` agrega el archivo al índice normal de Git. `design_publish` usa una rama de revisión con un solo archivo y deja intactos la rama de trabajo y el staging. Con `apply: true, push: true` la envía a `origin` cuando ese checkout autoriza publicación. |
+| Traer una revisión remota concreta | `design_fetch` actualiza las referencias sin cambiar el checkout. Usa `design_request` con una `ref`, por ejemplo `origin/master` o un SHA, para abrir ese editable. |
+| Vincular diseño y componentes de código | `design_code_connect` importa o exporta el `figcraft.connect.json` con el motor de FigCraft. El archivo se mantiene junto al editable por omisión. |
+| Retomar solicitudes | `design_requests` y `design_status` muestran el brief, archivo de trabajo y estado. |
 
-Usa IDs estables en minúsculas y evidencia fechada. Un checkout conocido puede quedar sin remoto si no hay evidencia de cuál es el canónico. Para una herramienta MCP registra su recurso en la ficha. El impacto transitivo incluye los clientes del recurso y la cobertura indica si su uso concreto fue observado. Para un cambio incompatible, valida primero el contrato y los consumidores con datos de prueba. Cuando corresponda, publica compatibilidad con ambas versiones, mueve los consumidores, verifica y registra la nueva revisión con fecha antes de retirar la anterior.
+Ejemplo de solicitud desde Codex:
 
-## Validar y generar vistas
+```json
+{
+  "repo": "studio-web",
+  "path": "studio/diseno/frai-studio.figcraft",
+  "brief": "Proponer un estado vacío para Library. Mantener los componentes y tokens existentes.",
+  "request_id": "studio-library-empty"
+}
+```
+
+El ID permite reintentar o retomar la misma solicitud. Antes de entregar, revisa un PNG y los hashes de `design_status`. Si ambos archivos cambiaron, conserva los dos, abre una solicitud desde la revisión que quieras tomar como base y reaplica los cambios deseados. Un `.figcraft` se sincroniza como archivo binario completo. El lote de edición acepta comandos como `node.create` y `node.set` y puede referenciar el resultado de un paso por `as`.
+
+`design_publish` usa como padre la rama de edición de `origin`. Si esa rama cambió el archivo desde la revisión usada al abrir el diseño, devuelve un conflicto. Las ramas de revisión se llaman `figcraft/<id-de-solicitud>-<hash>`. Cada variante de contenido tiene su rama. La publicación incluye solo el editable. Las vistas PNG y el mapa de código se pueden revisar y versionar desde el checkout.
+
+## Instalar
+
+Requiere Linux, Python 3.10+, Git y `figcraft-cli`. En fry se verificó con FigCraft 0.19.0. Para otro host, clona el repo del MCP, el vault y los repos que quieras habilitar. Copia [el ejemplo](examples/figcraft-mcp.config.json) a `~/.config/frai-figcraft/config.json` y pon las rutas absolutas. Guarda el archivo con permisos 0600.
 
 ```sh
-frai-catalog validate
-frai-catalog validate \
-  --checkout notes-frai=../notes_frai \
-  --checkout ai-home-services=../ai-home-services \
-  --checkout sports-overlay=../sports_overlay
-frai-catalog export --format markdown > /tmp/frai-catalog.md
-frai-catalog export --format json > /tmp/frai-catalog.json
+codex mcp add frai-figcraft -- "$PWD/frai-figcraft-mcp" \
+  --config "$HOME/.config/frai-figcraft/config.json"
+codex mcp get frai-figcraft
+```
+
+Abre una sesión nueva de Codex y prueba `design_index`. El servidor usa stdio. Otro cliente puede ejecutarlo en fry por un SSH autenticado que preserve stdin/stdout, con el proceso corriendo como el usuario propietario de los checkouts. No necesita un puerto de FigCraft ni un contenedor.
+
+| Configuración | Efecto |
+| --- | --- |
+| `catalog` | Ruta a la nota del vault. También admite el mecanismo de descubrimiento de la CLI. |
+| `figcraft_cli` | Binario de FigCraft instalado. |
+| `repositories` | Mapa con los IDs del catálogo y las rutas locales de los checkouts. Se coteja `origin` con el remoto canónico. |
+| `writable` | Permite entregar archivos, exportar vistas y preparar ramas en el checkout. |
+| `publish` | Habilita push al remoto con la confirmación explícita del argumento `push`. |
+| `git_transport` | `origin` usa el transporte del repo. `github-https` usa el acceso autenticado de `gh` cuando el remoto es GitHub. |
+
+Los borradores y briefs se guardan con permisos privados en `~/.local/state/frai-figcraft/`. Se puede fijar otra ruta mediante `--state`. FigCraft abre una sesión headless confinada para cada operación. La configuración local y los archivos de trabajo quedan fuera del repo.
+
+## Incorporar otra carpeta de diseño
+
+En `notes_frai`, añade una fila a la tabla `Diseños` del catálogo con un ID, el componente Git dueño, la carpeta relativa exacta, el estado y la evidencia. En la configuración del MCP agrega el checkout real para ese repo. Valida con `frai-catalog validate --checkout ID=/ruta/al/repo`. `design_index` lee los archivos `.figcraft` del índice Git dentro de esas carpetas, con sus vistas y documentación vecinas. Para un archivo nuevo, la operación de entrega lo escribe y `design_stage` permite que el índice lo descubra antes del commit.
+
+La [guía de frai-catalog](docs/catalogo.md) describe sus consultas de contratos, impacto y datos.
+
+## Verificar
+
+```sh
 python3 -m unittest discover -s tests -v
 ```
 
-`validate` revisa esquema, fechas, estados, IDs, pares duplicados y referencias cruzadas. Con `--checkout` contrasta `origin` y rutas de componentes y manifiestos en el `HEAD` de cada checkout. La revisión operativa se verifica de forma independiente en la unidad o el pod. La CLI devuelve 0 en éxito, 1 si no hay coincidencias y 2 si hay un problema de argumentos, catálogo o checkout.
-
-Las vistas exportadas contienen el mismo inventario interno. Consérvalas dentro del alcance del vault. CI corre pruebas con un catálogo sintético en este repo, y la comprobación con datos de Frai se hace desde el checkout privado. Los estados de recuperación en la nota requieren su propia prueba de restauración.
+Las pruebas de integración con FigCraft crean archivos de verdad, abren contexto, renderizan PNG, verifican conflictos y publican una rama a un remoto de prueba. Se omiten automáticamente en entornos que carecen del binario. El catálogo y el protocolo MCP tienen pruebas sin esa dependencia.

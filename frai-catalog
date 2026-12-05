@@ -22,7 +22,9 @@ SCHEMA = {
     "Despliegues": "id componente entorno unidad manifiesto revision fecha estado evidencia",
     "Datos": "id dueno motor rol ubicacion escritor lectores respaldo restauracion estado evidencia",
     "Cobertura": "id alcance razon responsable comprobacion estado evidencia",
+    "Diseños": "id componente ruta estado evidencia",
 }
+OPTIONAL_TABLES = {"Diseños"}
 STATES = {"verificado", "documentado", "pendiente", "retirado"}
 ID = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -113,8 +115,9 @@ def read_catalog(path):
     if pending_delimiter:
         raise CatalogError(f"Falta el separador de {section}")
     for section in SCHEMA:
-        if section not in headers:
+        if section not in headers and (section in tables or section not in OPTIONAL_TABLES):
             raise CatalogError(f"Falta la tabla {section}")
+        tables.setdefault(section, {})
     validate(tables)
     return tables
 
@@ -159,6 +162,7 @@ def validate(tables):
         "Propagaciones": {"origen": "Contratos", "destino": "Contratos"},
         "Despliegues": {"componente": "Componentes"},
         "Datos": {"dueno": "Componentes", "lectores": "Componentes"},
+        "Diseños": {"componente": "Componentes"},
     }
     errors = []
     pairs = set()
@@ -194,6 +198,9 @@ def validate(tables):
                     errors.append(f"{label}: indica repo y ruta relativa juntos")
                 if not (row["repo"] or row["configuracion"]):
                     errors.append(f"{label}: falta un lugar de edición")
+            if section == "Diseños" and row["componente"] in tables["Componentes"]:
+                if not relative(row["ruta"]) or row["ruta"] == "." or not tables["Componentes"][row["componente"]]["repo"]:
+                    errors.append(f"{label}: una raíz de diseño requiere un componente Git y una subcarpeta relativa")
             if section == "Contratos" and row["recurso"] in rows:
                 resource = rows[row["recurso"]]
                 if resource["tipo"] != "MCP" or resource["proveedor"] != row["proveedor"] or resource is row:
@@ -331,6 +338,7 @@ def describe(tables, selected):
             "contratos": contracts,
             "despliegues": [row for row in tables["Despliegues"].values() if row["componente"] == key],
             "datos": [row for row in tables["Datos"].values() if row["dueno"] == key or key in parts(row["lectores"])],
+            "disenos": [row for row in tables["Diseños"].values() if row["componente"] == key],
         }
         for key, contracts in selected.items()
     ]
@@ -443,6 +451,8 @@ def show_component(item, heading):
         print("  Despliegue " + display_row(row, {"componente"}))
     for row in item.get("datos", []):
         print("  Datos " + display_row(row))
+    for row in item.get("disenos", []):
+        print("  Carpeta FigCraft " + display_row(row, {"componente"}))
 
 
 def output(result, mode):
@@ -514,6 +524,8 @@ def checkouts(tables, arguments):
         for row in components:
             if row["estado"] != "pendiente":
                 verified.add(row["ruta"])
+            verified.update(design["ruta"] for design in tables["Diseños"].values()
+                            if design["componente"] == row["id"] and design["estado"] == "verificado")
             for deploy in tables["Despliegues"].values():
                 if deploy["componente"] == row["id"] and deploy["manifiesto"] and deploy["estado"] != "pendiente":
                     if relative(deploy["manifiesto"]):

@@ -1,0 +1,12 @@
+{
+  "catalog": "/absolute/path/to/notes_frai/03. Servicios/Catalogo-de-repositorios-y-clientes.md",
+  "figcraft_cli": "figcraft-cli",
+  "repositories": {
+    "ai-home-services": {
+      "checkout": "/absolute/path/to/ai-home-services",
+      "writable": true,
+      "publish": false,
+      "git_transport": "origin"
+    }
+  }
+}
