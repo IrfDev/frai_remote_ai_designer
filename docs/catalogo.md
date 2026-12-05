@@ -39,6 +39,7 @@ frai-catalog coverage
 - `find` devuelve los IDs que coinciden, su lugar de edición, contratos, despliegues, datos y fuentes. Reconoce alias, rutas concretas para endpoints parametrizados y remotos GitHub.
 - `impact` devuelve los contratos seleccionados y las relaciones concretas que hay que revisar, incluida una prueba por consumidor. `--transitive` sigue únicamente las propagaciones registradas y marca el resultado indirecto. Una misma app puede aparecer en varias relaciones si el cambio alcanza varios contratos.
 - `--path` selecciona una carpeta y los componentes dentro de ella. Para un archivo o subcarpeta muestra primero el ámbito más específico del checkout. Combínalo con `--repo` cuando distintos repos usen la misma carpeta.
+- `coverage` también lista `interfaces_sin_diseno`: componentes `frontend`, `app` o `app de reloj` sin fila en «Diseños» (cuenta como cubierto si una fila lo nombra o su carpeta vive bajo la ruta del componente en el mismo repo). Al agregar una UI nueva, agrega su carpeta de diseño y el refresco de FigCraft la indexa.
 - `coverage` explica qué quedó sin rastrear. Un consumo `pendiente` se presenta como hipótesis y uno `retirado` como evidencia histórica. Una consulta con cobertura parcial puede omitir clientes desconocidos.
 - En JSON, `objetivos` incluye repositorio, componente, contratos, despliegues y datos. `impact` agrega `consumidores`, `propagaciones` y `cobertura`. `fuentes` contiene las referencias efectivamente citadas.
 

@@ -142,6 +142,10 @@ class CatalogTests(unittest.TestCase):
         coverage = json.loads(self.cli("coverage", "--format", "json").stdout)
         self.assertEqual(coverage["pendientes"]["Consumos"], ["mobile-view"])
         self.assertEqual(set(coverage["componentes_parciales"]), {"api", "mobile"})
+        self.assertEqual(coverage["interfaces_sin_diseno"], ["web"])
+        self.path.write_text(note() + "\n| web-diseno | api | demo/web/diseno/ | documentado | src |\n", encoding="utf-8")
+        covered = json.loads(self.cli("coverage", "--format", "json").stdout)
+        self.assertEqual(covered["interfaces_sin_diseno"], [])
 
     def test_errors_are_distinguishable(self):
         self.assertEqual(self.cli("find", "desconocido").returncode, 1)

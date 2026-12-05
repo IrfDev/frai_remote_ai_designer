@@ -477,9 +477,30 @@ def output(result, mode):
         print(f"- {row['id']} · {row['fecha']} · {row['referencia']} · {row['alcance']}")
 
 
+UI_TYPES = ("frontend", "app")
+
+
+def interfaces_without_design(tables):
+    """Componentes con interfaz (frontend, app, app de reloj) sin una carpeta de diseño en la tabla Diseños.
+    Cuenta como cubierto si una fila de Diseños lo nombra o vive bajo su ruta en el mismo repo."""
+    components = tables["Componentes"]
+    missing = []
+    for row in components.values():
+        if row["estado"] == "retirado" or not row["tipo"].startswith(UI_TYPES):
+            continue
+        prefix = row["ruta"].rstrip("/") + "/" if row["ruta"] not in ("", ".", "—") else None
+        covered = any(design["componente"] == row["id"] or (
+            prefix and components.get(design["componente"], {}).get("repo") == row["repo"]
+            and design["ruta"].startswith(prefix)) for design in tables["Diseños"].values())
+        if not covered:
+            missing.append(row["id"])
+    return missing
+
+
 def coverage(tables):
     return {
         "totales": {section: len(rows) for section, rows in tables.items()},
+        "interfaces_sin_diseno": interfaces_without_design(tables),
         "componentes_parciales": [row["id"] for row in tables["Componentes"].values()
                                  if row["cobertura"] == "parcial"],
         "pendientes": {section: [row["id"] for row in rows.values() if row.get("estado") == "pendiente"]
@@ -582,6 +603,8 @@ def main(argv=None):
                 for section, count in result["totales"].items():
                     print(f"{section} · {count}")
                 print(f"Componentes con cobertura parcial · {len(result['componentes_parciales'])}")
+                missing = result["interfaces_sin_diseno"]
+                print(f"Interfaces sin carpeta de diseño · {len(missing)}" + (f" · {', '.join(missing)}" if missing else ""))
                 for row in result["inventario"]:
                     print("- " + display_row(row))
         elif args.command == "export":
