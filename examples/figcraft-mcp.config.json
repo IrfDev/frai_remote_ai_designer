@@ -6,7 +6,8 @@
       "checkout": "/absolute/path/to/ai-home-services",
       "writable": true,
       "publish": false,
-      "git_transport": "origin"
+      "git_transport": "origin",
+      "accept": false
     }
   }
 }

@@ -26,7 +26,7 @@ from .service import Service
 from .store import Store
 
 
-MUTATIONS = {"design_stage", "design_publish", "design_code_connect", "design_export_preview", "design_sync"}
+MUTATIONS = {"design_stage", "design_publish", "design_accept", "design_code_connect", "design_export_preview", "design_sync"}
 
 
 class Endpoint:

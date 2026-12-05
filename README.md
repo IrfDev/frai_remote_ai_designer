@@ -16,6 +16,7 @@ El [MCP HTTPS de Frai](https://ancla.irf.rocks/figcraft/mcp) atiende ChatGPT y O
 | Guardar vista para revisar en Git | `design_export_preview` escribe en el `png/` junto al diseño con `apply: true`. Para reemplazar un PNG diferente se confirma su hash. |
 | Traer o enviar el editable | `design_sync` muestra primero la dirección y las huellas. Con `apply: true` trae del checkout o entrega al checkout. Los cambios de ambos lados se muestran como conflicto. |
 | Versionar y enviar una revisión | `design_stage` agrega el archivo al índice normal de Git. `design_publish` usa una rama de revisión con un solo archivo y deja intactos la rama de trabajo y el staging. Con `apply: true, push: true` la envía a `origin` cuando ese checkout autoriza publicación. |
+| Aceptar un diseño | `design_accept` con `request_id` (o `repo` y `branch`) integra la rama de revisión `figcraft/*` en la rama de edición del catálogo. Sin `apply` muestra el plan: `fast-forward`, `merge` o `ya integrada`. Con `apply: true, push: true` lo envía a `origin`, si el checkout tiene `accept`, y borra la rama de revisión. |
 | Traer una revisión remota concreta | `design_fetch` actualiza las referencias sin cambiar el checkout. Usa `design_request` con una `ref`, por ejemplo `origin/master` o un SHA, para abrir ese editable. |
 | Vincular diseño y componentes de código | `design_code_connect` importa o exporta el `figcraft.connect.json` con el motor de FigCraft. El archivo se mantiene junto al editable por omisión. |
 | Retomar solicitudes | `design_requests` y `design_status` muestran el brief, archivo de trabajo y estado. |
@@ -32,6 +33,8 @@ Ejemplo de solicitud desde Codex:
 ```
 
 El ID permite reintentar o retomar la misma solicitud. Antes de entregar, revisa un PNG y los hashes de `design_status`. Si ambos archivos cambiaron, conserva los dos, abre una solicitud desde la revisión que quieras tomar como base y reaplica los cambios deseados. Un `.figcraft` se sincroniza como archivo binario completo. El lote de edición acepta comandos como `node.create` y `node.set` y puede referenciar el resultado de un paso por `as`.
+
+`design_accept` cierra el ciclo. La rama de revisión debe tener un solo commit que cambie un solo `.figcraft`. Si la rama de edición no avanzó, la acepta con fast-forward. Si avanzó con otros archivos, crea un merge que conserva esos cambios y solo reemplaza el diseño. Si el diseño también cambió en la rama de edición, la rechaza: abre otra solicitud desde esa revisión y reaplica. El push no fuerza nada, así que una carrera con otro push falla sin perder datos. El checkout local no se toca; tráelo con `git pull` o con `design_sync` en modo pull. La solicitud guarda el commit aceptado en `design_status`.
 
 `design_publish` usa como padre la rama de edición de `origin`. Si esa rama cambió el archivo desde la revisión usada al abrir el diseño, devuelve un conflicto. Las ramas de revisión se llaman `figcraft/<id-de-solicitud>-<hash>`. Cada variante de contenido tiene su rama. La publicación incluye solo el editable. Las vistas PNG y el mapa de código se pueden revisar y versionar desde el checkout.
 
@@ -54,6 +57,7 @@ Abre una sesión nueva de Codex y prueba `design_index`. El servidor usa stdio. 
 | `repositories` | Mapa con los IDs del catálogo y las rutas locales de los checkouts. Se coteja `origin` con el remoto canónico. |
 | `writable` | Permite entregar archivos, exportar vistas y preparar ramas en el checkout. |
 | `publish` | Habilita push al remoto con la confirmación explícita del argumento `push`. |
+| `accept` | Habilita que `design_accept` envíe a la rama de edición de `origin` (por ejemplo `master`). Va aparte de `publish`. |
 | `git_transport` | `origin` usa el transporte del repo. `github-https` usa el acceso autenticado de `gh` cuando el remoto es GitHub. |
 
 Los borradores y briefs se guardan con permisos privados en `~/.local/state/frai-figcraft/`. Se puede fijar otra ruta mediante `--state`. FigCraft abre una sesión headless confinada para cada operación. La configuración local y los archivos de trabajo quedan fuera del repo.

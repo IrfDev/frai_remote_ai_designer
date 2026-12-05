@@ -145,3 +145,51 @@ class DesignTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), previous_head)
         self.assertEqual(git(self.repo, "diff", "--cached", "--name-only").decode().strip(), "other.md")
         self.assertEqual(s.design_publish("share", apply=True, push=True)["commit"], sent["commit"])
+
+    @unittest.skipUnless(shutil.which("figcraft-cli"), "figcraft-cli no está instalado")
+    def test_real_accept_merges_review_branch_into_main(self):
+        bare = self.root / "remote.git"
+        git(self.repo, "clone", "-q", "--bare", str(self.repo), str(bare))
+        git(self.repo, "config", f"url.{bare.as_uri()}.insteadOf", "https://github.com/Example/demo.git")
+        config = json.loads(self.config.read_text())
+        config["repositories"]["demo"]["publish"] = True
+        self.config.write_text(json.dumps(config))
+        s = self.service
+        frame = {"command": "node.create", "params": {"type": "frame", "name": "Aceptar", "width": 250, "height": 100}}
+        s.design_request("demo", self.path, "Aceptar diseño", "accept")
+        s.design_edit("accept", [frame])
+        sent = s.design_publish("accept", apply=True, push=True)
+        head_before = git(self.repo, "rev-parse", "HEAD")
+        # main avanza con otro archivo: aceptar debe crear un merge que conserve ese cambio.
+        other = self.root / "other"
+        git(self.root, "clone", "-q", str(bare), str(other))
+        (other / "notes.md").write_text("Cambio en main")
+        git(other, "add", "notes.md")
+        git(other, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "Otro cambio")
+        git(other, "push", "-q", "origin", "HEAD:main")
+        plan = s.design_accept("accept")
+        self.assertEqual((plan["modo"], plan["commit"], plan["rama"]), ("merge", None, sent["rama"]))
+        with self.assertRaisesRegex(DesignError, "accept"):
+            s.design_accept("accept", apply=True, push=True)
+        config["repositories"]["demo"]["accept"] = True
+        self.config.write_text(json.dumps(config))
+        accepted = s.design_accept("accept", apply=True, push=True)
+        self.assertTrue(accepted["enviado"] and accepted["rama_borrada"])
+        main = git(bare, "rev-parse", "main").decode().strip()
+        self.assertEqual(main, accepted["commit"])
+        self.assertEqual(git(bare, "show", "-s", "--format=%P", main).decode().split()[1], sent["commit"])
+        self.assertEqual(git(bare, "show", f"{main}:notes.md").decode(), "Cambio en main")
+        self.assertEqual(git(bare, "rev-parse", f"{main}:{self.path}"), git(bare, "rev-parse", f"{sent['commit']}:{self.path}"))
+        self.assertEqual(git(bare, "for-each-ref", "refs/heads/figcraft/").decode(), "")
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), head_before)
+        self.assertEqual(s.design_status("accept")["aceptado"]["commit"], main)
+        # Un diseño que cambió en main después de la revisión se rechaza.
+        s.design_request("demo", self.path, "Segunda revisión", "late", ref="origin/main")
+        s.design_edit("late", [dict(frame, params={**frame["params"], "name": "Tarde"})])
+        s.design_publish("late", apply=True, push=True)
+        s.design_request("demo", self.path, "Cambio directo", "direct", ref="origin/main")
+        s.design_edit("direct", [dict(frame, params={**frame["params"], "name": "Directo"})])
+        s.design_publish("direct", apply=True, push=True)
+        self.assertEqual(s.design_accept("direct", apply=True, push=True)["modo"], "fast-forward")
+        with self.assertRaisesRegex(DesignError, "cambió"):
+            s.design_accept("late", apply=True, push=True)

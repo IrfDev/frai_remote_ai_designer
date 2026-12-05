@@ -31,7 +31,7 @@ def tool(identifier, description, required, readonly, **fields):
     return {"name": identifier, "description": description,
             "inputSchema": {"type": "object", "properties": fields,
                             "required": list(required), "additionalProperties": False},
-            "annotations": {"readOnlyHint": readonly, "openWorldHint": identifier in {"design_fetch", "design_publish"}}}
+            "annotations": {"readOnlyHint": readonly, "openWorldHint": identifier in {"design_fetch", "design_publish", "design_accept"}}}
 
 
 TOOLS = [
@@ -61,6 +61,12 @@ TOOLS = [
     tool("design_publish", "Prepara una rama de revisión con solo el archivo FigCraft. Con apply=true crea el commit local. Solo push=true envía la rama a origin, si el repo lo permite.", ("request_id",), False,
          request_id=string(), apply=boolean, push=boolean),
 ]
+TOOLS.append(tool(
+    "design_accept",
+    "Acepta un diseño: integra su rama de revisión figcraft/* en la rama de edición del repo (fast-forward, o merge que solo cambia el .figcraft). "
+    "Sin apply muestra el plan. Con apply=true y push=true lo envía a origin si el repo tiene accept habilitado y borra la rama de revisión. "
+    "Rechaza si el diseño cambió en la rama principal o si la rama toca otros archivos. No modifica el checkout local.",
+    (), False, request_id=string(), repo=string(), branch=string(), apply=boolean, push=boolean, delete_branch=boolean))
 REGISTRY = {entry["name"]: entry for entry in TOOLS}
 NATIVE_RESULTS = {"design_context", "design_preview"}
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}

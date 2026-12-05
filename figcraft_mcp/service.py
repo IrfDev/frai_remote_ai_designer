@@ -1,11 +1,22 @@
 """Flujos de petición, revisión, entrega y sincronización de archivos nativos."""
 import base64
 import json
+import re
 from pathlib import Path
 import tempfile
 
 from .backend import DesignError, FigCraft, object_from_result
 from .store import MAX_MAPPING, atomic, digest, git, normal_path, read_file
+
+REVIEW_BRANCH = re.compile(r"figcraft/[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}-[0-9a-f]{12}")
+
+
+def is_ancestor(directory, ancestor, descendant):
+    try:
+        git(directory, "merge-base", "--is-ancestor", ancestor, descendant)
+        return True
+    except DesignError:
+        return False
 
 
 def approved_change(base, draft, checkout):
@@ -331,4 +342,100 @@ class Service:
                 target.remote_git("push", "origin", f"{full_ref}:{full_ref}")
             result["commit"] = commit
             result["enviado"] = push
+            return result
+
+    def design_accept(self, request_id=None, repo=None, branch=None, apply=False, push=False, delete_branch=True):
+        """Integra una rama de revisión figcraft/* en la rama de edición sin tocar el checkout."""
+        if push and not apply:
+            raise DesignError("Para integrar en origin, indica apply=true y push=true")
+        if (request_id is None) == (branch is None):
+            raise DesignError("Indica request_id, o repo y branch")
+        with self.store.lock():
+            if request_id is not None:
+                record, directory = self.store.record(request_id)
+                data = read_file(directory / "design.figcraft")
+                if data is None:
+                    raise DesignError("La solicitud todavía no tiene un diseño publicado")
+                branch = f"figcraft/{request_id}-{digest(data)[:12]}"
+                selector = record["repo"]
+            else:
+                if not isinstance(branch, str) or not REVIEW_BRANCH.fullmatch(branch):
+                    raise DesignError("La rama debe tener la forma figcraft/<solicitud>-<huella>")
+                if not repo:
+                    raise DesignError("Con branch indica también repo")
+                record, directory, selector = None, None, repo
+            target = self.store.repository(selector, write=apply)
+            settings = self.store.settings()["repositories"][target.id]
+            if push and settings.get("accept", False) is not True:
+                raise DesignError("Aceptar diseños en la rama principal está deshabilitado para este checkout (accept)")
+            base_branch = target.repo["rama"]
+            if not base_branch:
+                raise DesignError("Registra la rama de edición del repo en el catálogo")
+            target.remote_git("fetch", "--no-tags", "--prune", "origin")
+            checkout = target.directory
+            remote_ref = f"refs/remotes/origin/{branch}"
+            local_ref = f"refs/heads/{branch}"
+            if git(checkout, "for-each-ref", "--format=%(objectname)", remote_ref).decode().strip():
+                review_ref = remote_ref
+            elif not push and git(checkout, "for-each-ref", "--format=%(objectname)", local_ref).decode().strip():
+                review_ref = local_ref
+            else:
+                raise DesignError(f"No existe la rama de revisión {branch} en origin; publícala con design_publish push=true")
+            review = target.revision(review_ref)
+            parents = git(checkout, "show", "-s", "--format=%P", review).decode().split()
+            if len(parents) != 1:
+                raise DesignError("La rama de revisión debe tener un solo commit sobre la rama de edición")
+            parent = parents[0]
+            changed = git(checkout, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", parent, review).decode().rstrip("\0").split("\0")
+            changed = [entry for entry in changed if entry]
+            if len(changed) != 1:
+                raise DesignError("La rama de revisión cambia más de un archivo; revísala a mano")
+            path = changed[0]
+            entry = target.tree_entry(path, review)
+            if entry is None:
+                raise DesignError("La rama de revisión borra el diseño; acéptala a mano")
+            if record is not None and record["ruta"] != path:
+                raise DesignError("La rama no corresponde al archivo de la solicitud")
+            base_ref = f"refs/remotes/origin/{base_branch}"
+            tip = target.revision(base_ref)
+            if is_ancestor(checkout, review, tip):
+                return {"repo": target.id, "ruta": path, "rama": branch, "rama_principal": base_branch,
+                        "modo": "ya integrada", "commit": tip, "enviado": False, "rama_borrada": False}
+            if tip == parent:
+                mode = "fast-forward"
+            else:
+                if not is_ancestor(checkout, parent, tip):
+                    raise DesignError(f"La revisión no parte de la historia de {base_branch}")
+                if target.tree_entry(path, parent) != target.tree_entry(path, tip):
+                    raise DesignError(f"El diseño cambió en {base_branch} después de la revisión; abre otra solicitud desde {base_branch} y reaplica")
+                mode = "merge"
+            result = {"repo": target.id, "ruta": path, "rama": branch, "revision": review,
+                      "rama_principal": base_branch, "base": tip, "modo": mode,
+                      "commit": None, "enviado": False, "rama_borrada": False}
+            if not apply:
+                return result
+            if mode == "fast-forward":
+                commit = review
+            else:
+                with tempfile.TemporaryDirectory(prefix=".accept-", dir=self.store.state) as temp:
+                    index = Path(temp) / "git-index"
+                    git(checkout, "read-tree", tip, index=index)
+                    git(checkout, "update-index", "--add", "--cacheinfo", entry[0], entry[1], path, index=index)
+                    tree = git(checkout, "write-tree", index=index).decode().strip()
+                label = request_id or branch
+                message = f"Acepta diseño FigCraft: {path}\n\nSolicitud {label}, rama {branch}\n".encode()
+                commit = git(checkout, "commit-tree", tree, "-p", tip, "-p", review, input_data=message).decode().strip()
+            result["commit"] = commit
+            if push:
+                target.remote_git("push", "origin", f"{commit}:refs/heads/{base_branch}")
+                result["enviado"] = True
+                if delete_branch and review_ref == remote_ref:
+                    target.remote_git("push", "origin", f":refs/heads/{branch}")
+                    result["rama_borrada"] = True
+                if git(checkout, "for-each-ref", "--format=%(objectname)", local_ref).decode().strip():
+                    git(checkout, "update-ref", "-d", local_ref)
+                target.remote_git("fetch", "--no-tags", "--prune", "origin")
+                if record is not None:
+                    record["aceptado"] = {"commit": commit, "rama": branch, "rama_principal": base_branch, "modo": mode}
+                    self.store.save(directory, record)
             return result
