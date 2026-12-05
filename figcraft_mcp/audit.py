@@ -12,6 +12,16 @@ def native_hex(color):
     return hexcolor({"r": color.get("r", 0), "g": color.get("g", 0), "b": color.get("b", 0), "a": color.get("a", 1)})
 
 
+def near(color):
+    """El color y sus vecinos de ±1 en el alfa: CSS (.7) y FigCraft redondean distinto."""
+    yield color
+    if len(color) == 9:
+        alpha = int(color[7:], 16)
+        for step in (-1, 1):
+            if 0 <= alpha + step <= 255:
+                yield color[:7] + f"{alpha + step:02x}"
+
+
 def code_colors(tokens):
     """Valor hex de cada variable de color por modo, y colores literales escritos en las reglas CSS."""
     by_value = {}
@@ -119,8 +129,8 @@ def audit(native, tokens, allowed_families):
             preferred = [tokens.default] + [mode for mode in tokens.modes if mode != tokens.default]
             if re.search(r"oscuro|dark|noche", frame.get("name", ""), re.I) and "dark" in tokens.modes:
                 preferred = ["dark"] + [mode for mode in preferred if mode != "dark"]
-            match = next(((mode, by_value[(mode, color)]) for mode in preferred
-                          if len(by_value.get((mode, color), ())) == 1), None)
+            match = next(((mode, by_value[(mode, candidate)]) for mode in preferred for candidate in near(color)
+                          if len(by_value.get((mode, candidate), ())) == 1), None)
             if match and own:
                 mode, (variable,) = match
                 counts["literal_corregible"] += 1
@@ -130,7 +140,7 @@ def audit(native, tokens, allowed_families):
                     frame_modes.setdefault(frame["id"], set()).add(mode)
                 else:
                     frame_modes.setdefault(frame["id"], set()).add(None)
-            elif color in literals or any(key[1] == color for key in by_value):
+            elif any(candidate in literals or any(key[1] == candidate for key in by_value) for candidate in near(color)):
                 counts["literal_del_sistema"] += 1
             else:
                 counts["literal_fuera_del_sistema"] += 1

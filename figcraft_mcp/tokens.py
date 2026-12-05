@@ -305,11 +305,19 @@ class Tokens:
         """Pilas tipográficas: variables de fuente y font-family literales."""
         found = {}
         for name in self.values:
-            value = self.resolved(name, self.default) or ""
-            if self.kind(name) == "string" and FONT_NAME.search(name) and not re.search(r"size|weight|height", name):
-                found[f"var(--{name})"] = font_stack(value)
+            if self.kind(name) != "string" or not FONT_NAME.search(name) or re.search(r"size|weight|height", name):
+                continue
+            default = self.resolved(name, self.default) or ""
+            found[f"var(--{name})"] = font_stack(default)
+            for mode in self.modes:  # una app o tema puede cambiar la pila (p. ej. body.app-ancla { --font: … })
+                value = self.resolved(name, mode) or ""
+                if value and value != default:
+                    found[f"var(--{name}) · {mode}"] = font_stack(value)
         for _, _, items, _ in self.rules:
             for prop, value in items:
+                if prop == "font":
+                    value = self.expand_font([(prop, value)]).get("font-family", "")
+                    prop = "font-family" if value else prop
                 if prop == "font-family" and not ALIAS.search(value) and value.strip().lower() not in KEYWORDS:
                     found.setdefault(value, font_stack(value))
         result = {}
@@ -320,7 +328,8 @@ class Tokens:
 
     def family_variables(self):
         """Variables auxiliares <var>/family con la familia que fry dibuja para cada variable de fuente."""
-        return {key[6:-1]: info["fry_dibuja"] for key, info in self.stacks().items() if key.startswith("var(--")}
+        return {key[6:-1]: info["fry_dibuja"] for key, info in self.stacks().items()
+                if key.startswith("var(--") and key.endswith(")")}
 
     @staticmethod
     def expand_font(items):
@@ -332,7 +341,8 @@ class Tokens:
         parts = split_top(shorthand, " ")
         for index, part in enumerate(parts):
             size, _, line = part.partition("/")
-            if re.fullmatch(r"-?\d*\.?\d+(px|rem|em|%)|var\(--[\w-]+\)|(xx?-)?(small|large)|medium", size.strip()):
+            if re.fullmatch(r"-?\d*\.?\d+(px|rem|em|%|vw|vh|vmin|vmax)|(var|calc|clamp|min|max)\(.*\)|(xx?-)?(small|large)|medium",
+                            size.strip()):
                 before, family = parts[:index], " ".join(parts[index + 1:])
                 if not family and line == "" and index + 1 == len(parts):
                     break

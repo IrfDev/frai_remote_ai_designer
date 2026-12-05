@@ -81,3 +81,15 @@ class ShorthandAndHexTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual((found[0]["value"]["fontSize"], found[0]["value"]["fontWeight"], found[0]["value"]["lineHeight"]),
                          (20, 700, 30))
+
+
+class ModeFontTests(unittest.TestCase):
+    def test_font_stacks_per_mode_and_calc_shorthand(self):
+        from figcraft_mcp import tokens as T
+        styles = T.Tokens("demo")
+        styles.add([("demo.css", b":root{--font: Arial, sans-serif} body.app-x{--font: 'JetBrains Mono', monospace}"
+                                 b" .app-x .t{font: 900 calc(2 * var(--u))/1 'Orbitron', sans-serif}")])
+        stacks = styles.stacks()
+        self.assertIn("var(--font) · app-x", stacks)
+        self.assertIn("'Orbitron', sans-serif", stacks)
+        self.assertEqual(set(styles.family_variables()), {"font"})
