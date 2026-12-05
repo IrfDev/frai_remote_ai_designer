@@ -260,6 +260,7 @@ class DesignTests(unittest.TestCase):
         tree = git(bare, "ls-tree", "-r", "--name-only", again["commit"]).decode().split()
         self.assertNotIn(view, tree)
         self.assertIn(str(PurePosixPath(self.path).parent / "png" / "02-otra.png"), tree)
+        (self.repo / "demo/diseno/README.md").unlink()  # un borrado local ajeno no debe romper el fast-forward
         done = s.design_accept("views-2", apply=True, push=True)
         self.assertTrue(done["checkout"].startswith("al día"), done["checkout"])
         self.assertFalse((self.repo / view).exists())

@@ -367,7 +367,7 @@ class Service:
         for name in filter(None, git(directory, "ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")):
             if same_as_remote(name):
                 (directory / name).unlink()
-        for name in filter(None, git(directory, "diff", "--name-only", "-z").decode().split("\0")):
+        for name in filter(None, git(directory, "diff", "--name-only", "--diff-filter=M", "-z").decode().split("\0")):
             if same_as_remote(name):
                 git(directory, "checkout", "--", name)
         for name in filter(None, git(directory, "ls-files", "--deleted", "-z").decode().split("\0")):
@@ -762,9 +762,12 @@ class Service:
                     result["rama_borrada"] = True
                 if git(checkout, "for-each-ref", "--format=%(objectname)", local_ref).decode().strip():
                     git(checkout, "update-ref", "-d", local_ref)
-                target.remote_git("fetch", "--no-tags", "--prune", "origin")
-                result["checkout"] = self.fast_forward(target)
                 if record is not None:
                     record["aceptado"] = {"commit": commit, "rama": branch, "rama_principal": base_branch, "modo": mode}
                     self.store.save(directory, record)
+                try:
+                    target.remote_git("fetch", "--no-tags", "--prune", "origin")
+                    result["checkout"] = self.fast_forward(target)
+                except DesignError as error:  # ya quedó integrado en origin: el checkout se pone al día después
+                    result["checkout"] = "no avanzó: " + str(error)[:300]
             return result
